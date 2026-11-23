@@ -7,7 +7,7 @@ It is plain HTML and JavaScript: no build step, no dependencies, no server.
 
 Open `index.html` in a browser (double-click works).
 
-- **Run** (Ctrl+Enter) executes the program on the given inputs and lists all variables, one per line.
+- **Run** (Ctrl+Enter, or Enter in the inputs field) executes the program on the given inputs and lists all variables, one per line.
 - The **step limit** stops non-terminating programs.
 - **Trace** shows the variable values after each step (or each function call, for primitive recursion).
 - **Check** runs the program on all inputs from 0 to N and tests the specification:

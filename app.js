@@ -407,6 +407,10 @@ $("share").hidden = !permalinksOn;
 $("share").addEventListener("click", share);
 window.addEventListener("hashchange", loadShared);
 $("inputs").addEventListener("input", edited);
+// Enter in the inputs field runs the program (Ctrl+Enter is handled for the whole page below)
+$("inputs").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); run(); }
+});
 editor.addEventListener("input", () => { updateGutter(); edited(); });
 editor.addEventListener("scroll", syncScroll);
 editor.addEventListener("keydown", e => {
