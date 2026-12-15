@@ -312,9 +312,11 @@ function runNow() {
   const traceText = () => !ctx.trace ? "" :
     "\n\nTrace:\n" + ctx.trace.map(t => `line ${String(t.line).padStart(3)}:  ${t.text}`).join("\n") +
     (ctx.trace.length >= MAX_TRACE ? `\n… (only the first ${MAX_TRACE} entries are shown)` : "");
-  // all variables, one per line (only for languages that set ctx.vars)
-  const varsText = () => !ctx.vars ? "" :
-    "\n\nVariables:\n" + [...ctx.vars].map(([x, v]) => `  ${x} = ${formatNumber(v)}`).join("\n");
+  // all variables, one per line (only for languages that set ctx.vars), with the estimates (WOMBAT:
+  // ctx.estimate, a Map, see estimateWombat) next to them where they are approximate
+  const approx = x => ctx.estimate instanceof Map && ctx.estimate.get(x)?.approximate ? `   ≈ ${ctx.estimate.get(x).text}` : "";
+  const varsText = (header = "Variables") => !ctx.vars ? "" :
+    `\n\n${header}:\n` + [...ctx.vars].map(([x, v]) => `  ${x} = ${formatNumber(v)}${approx(x)}`).join("\n");
   let program = null;
   try {
     program = lang.parse(splitDirectives(editor.value).code);
@@ -323,11 +325,23 @@ function runNow() {
     const result = lang.run(program, inputs, ctx);
     const ms = (performance.now() - t0).toFixed(1);
     const { output: name } = signatureOf(lang, program);
-    show(warningsText(program) + `Result: ${name} = ${formatNumber(result)}\nSteps: ${formatNumber(ctx.steps)}   (${ms} ms)` + varsText() + traceText(), "ok");
+    show(warningsText(program) + `Result: ${name} = ${formatNumber(result)}${approx(name)}\n` +
+         (lang.noSteps ? `(${ms} ms)` : `Steps: ${formatNumber(ctx.steps)}   (${ms} ms)`) + varsText() + traceText(), "ok");
   } catch (e) {
+    if (ctx.estimate instanceof Map) return showEstimate(e, program, ctx.estimate);
     showError(e);
-    output.textContent = warningsText(program) + output.textContent + varsText() + traceText();
+    const failed = ctx.estimate?.failed ? `\nNo estimate either: ${ctx.estimate.failed}.` : "";
+    output.textContent = warningsText(program) + output.textContent + failed + varsText("Variables when it stopped") + traceText();
   }
+}
+
+/** No exact result (too large, or too long), but an estimate (WOMBAT, see estimateWombat). */
+function showEstimate(e, program, estimate) {
+  const { output: name } = signatureOf(lang, program);
+  const line = (x, est) => `${x} ${est.approximate ? "≈" : "="} ${est.text}`;
+  show(warningsText(program) + `Result: ${line(name, estimate.get(name))}   (estimate)\n` +
+       `Exactly: ${e.message}.\n\nVariables (estimates):\n` +
+       [...estimate].map(([x, est]) => "  " + line(x, est)).join("\n"), "ok");
 }
 
 function check() {

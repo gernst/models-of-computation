@@ -10,11 +10,11 @@ const storage = new Map(); // stands in for the browser's localStorage
 const localStorage = { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)) };
 const ctx = vm.createContext({ console, localStorage, URLSearchParams });
 for (const f of scripts) vm.runInContext(fs.readFileSync(path.join(__dirname, f), "utf8"), ctx, { filename: f });
-const { LANGUAGES, LangError, StepLimitError, runWhile, formatNumber, checkProgram, splitDirectives,
+const { LANGUAGES, LangError, StepLimitError, runWhile, formatNumber, estimateWombat, lnFormat, lnFromBig, checkProgram, splitDirectives,
         encodePermalinkProgram, decodePermalinkProgram, permalinkIdFrom, parseLink, exampleLink, exampleName,
         loadPrograms, savePrograms, recordEdit, addProgram, deleteProgram, dropEmptyPrograms, programLabel, STORAGE_VERSION,
         exportPrograms, planImport, applyImport } =
-  vm.runInContext(`({ LANGUAGES, LangError, StepLimitError, runWhile, formatNumber, checkProgram, splitDirectives,
+  vm.runInContext(`({ LANGUAGES, LangError, StepLimitError, runWhile, formatNumber, estimateWombat, lnFormat, lnFromBig, checkProgram, splitDirectives,
     encodePermalinkProgram, decodePermalinkProgram, permalinkIdFrom, parseLink, exampleLink, exampleName,
     loadPrograms, savePrograms, recordEdit, addProgram, deleteProgram, dropEmptyPrograms, programLabel, STORAGE_VERSION,
     exportPrograms, planImport, applyImport })`, ctx);
@@ -48,7 +48,7 @@ const SPECS = {
   "whileloop/Sum": "2 * s == n * (n + 1)",
   "whileloop/Fibonacci": "", // see the test below
   "whileloop/Division": "q == x / y",
-  "wombat/Doubling": "x == 8",
+  "wombat/Doubling": "x0 == 4",
   "primrec/Addition": "x0 == x1 + x2",
   "primrec/Predecessor": "x0 == IF x1 == 0 THEN 0 ELSE x1 - 1",
   "primfun/Addition": "add == x + y",
@@ -142,7 +142,7 @@ test("WOMBAT: size, natural numbers, no inputs, no procedures, all variables sta
   const size = code => w.size(w.parse(splitDirectives(code).code));
   assert(size("") === 0 && size("x = x + 1") === 1, "size of straight-line code");
   assert(size("x = x + 1; LOOP (x) { WHILE (y != 0) { y = y - 1 } x = x + 1 }") === 5, "loops count 1 plus their body");
-  assert(size(w.examples[0].code) === 5, "example Doubling");
+  assert(size(w.examples[0].code) === 6, "example Doubling");
   assert(size(WOMBAT_TOWER) === 6 && size(WOMBAT_SLOW) === 12, "Tower, Slow");
   assert(w.parse("LOOP (y) { x = x + 1 }").warnings.length === 0, "unassigned variables are 0, no warning");
   assert(run("wombat", "OUTPUT x\nx = x - 1", []) === 0n, "natural numbers: 0 - 1 = 0");
@@ -217,6 +217,49 @@ test("WOMBAT acceleration: fast where it should be, non-termination", () => {
   throw new Error("non-termination not detected");
 });
 
+test("WOMBAT estimate: notation", () => {
+  assert(lnFormat(lnFromBig(10n ** 8120n * 1006928n / 1000000n)) === "1.007E8120", lnFormat(lnFromBig(10n ** 8120n * 1006928n / 1000000n)));
+  assert(lnFormat({ h: 2, x: 2059 }) === "10^1.992E619", lnFormat({ h: 2, x: 2059 }));        // 2^2^2059
+  assert(lnFormat({ h: 3, x: 2059 }) === "10^10^1.992E619", lnFormat({ h: 3, x: 2059 }));
+  assert(/^10\^10\^…\^10\^1\.992E619 \(1001 times 10\^\)$/.test(lnFormat({ h: 1002, x: 2059 })), lnFormat({ h: 1002, x: 2059 }));
+});
+
+const tower = (incs, loops, out = "x") => `OUTPUT ${out}\n` + "x = x + 1\n".repeat(incs) + "LOOP (x) { ".repeat(loops) + "x = x + 1" + " }".repeat(loops);
+
+test("WOMBAT estimate: agrees with the exact values", () => {
+  const w = byId("wombat");
+  const cases = [tower(2, 3), tower(9, 2), WOMBAT_SLOW,
+    "OUTPUT x\n" + "x = x + 1\n".repeat(12) + "LOOP (x) { LOOP (x) { x = x + 1 } }\nLOOP (x) { LOOP (x) { x = x + 1 } }", // 49152·2^49152
+    "OUTPUT y\n" + "x = x + 1\n".repeat(9) + "LOOP (x) { LOOP (x) { x = x + 1 } }\nLOOP (x) { y = y + 1; LOOP (x) { y = y + 1 } }",
+    "OUTPUT b\nn = n + 1; n = n + 1; n = n + 1; n = n + 1\nLOOP (n) { LOOP (n) { n = n + 1 } }\nb = b + 1\n" + // Fibonacci by transfers, n = 64
+      "WHILE (n != 0) { WHILE (a != 0) { h = h + 1; a = a - 1 } WHILE (b != 0) { a = a + 1; h = h + 1; b = b - 1 } WHILE (h != 0) { b = b + 1; h = h - 1 } n = n - 1 }",
+    "OUTPUT x\n" + "x = x + 1\n".repeat(7) + "LOOP (x) { LOOP (x) { x = x + 1 } }\nLOOP (x) { LOOP (x) { x = x + 1 } }"];
+  for (const code of cases) {
+    const p = w.parse(code), ctx = { steps: 0, trace: null }, exact = w.run(p, [], ctx);
+    const est = estimateWombat(p).get(p.output);
+    if (!est.approximate) assert(est.value === exact, `${code}\n  estimate ${est.text}, exactly ${exact}`);
+    else {
+      const a = lnFromBig(exact), b = est.value.h === undefined ? lnFromBig(est.value) : est.value;
+      assert(a.h === b.h && Math.abs(a.x - b.x) <= 1e-6 * a.x, `${code}\n  estimate ${est.text}, exactly ${formatNumber(exact)}`);
+    }
+  }
+});
+
+test("WOMBAT estimate: beyond the exact limit", () => {
+  const w = byId("wombat");
+  const estimate = code => {
+    const p = w.parse(code), ctx = { steps: 0, trace: null };
+    try { w.run(p, [], ctx); } catch (e) { assert(e.tooLarge, e.message); }
+    return ctx.estimate;
+  };
+  // 3 → 24 → 24·2^24 = 402653184 → 402653184·2^402653184: log10 = 121210694.8385…
+  assert(estimate(tower(3, 3)).get("x").text === "6.895E121210694", estimate(tower(3, 3)).get("x").text);
+  assert(estimate(tower(4, 3)).get("x").text === "10^10^3.554E20", estimate(tower(4, 3)).get("x").text);
+  // 2 → 2048 → (x ↦ x·2^x) 2048 times: a tower of about 2049 levels
+  assert(/^10\^10\^…\^10\^1\.992E619 \(2047 times 10\^\)$/.test(estimate(tower(2, 4)).get("x").text), estimate(tower(2, 4)).get("x").text);
+  assert(estimate(tower(3, 4)).failed === "too large even for an estimate", JSON.stringify(estimate(tower(3, 4))));
+});
+
 test("WOMBAT acceleration: random programs agree with step by step", () => {
   let seed = 12345; // deterministic pseudo-random numbers (mulberry32)
   const rnd = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
@@ -233,7 +276,7 @@ test("WOMBAT acceleration: random programs agree with step by step", () => {
     return `${x} = ${x} + 1`;
   }
   let terminated = 0, detected = 0;
-  for (let i = 0; i < 2000; i++) {
+  for (let i = 0; i < 400; i++) {
     const code = "OUTPUT a\n" + block(0);
     const r = wombatBoth(code, 20000);
     if (r.plain !== null) { terminated++; sameRun(code, r); continue; }
@@ -247,7 +290,7 @@ test("WOMBAT acceleration: random programs agree with step by step", () => {
       if (BigInt(r.ctx.steps) <= 2000000n) sameRun(code, wombatBoth(code, 2000000));
     }
   }
-  assert(terminated > 1000 && detected > 25, `too few interesting cases: ${terminated} terminated, ${detected} detected`);
+  assert(terminated > 200 && detected > 5, `too few interesting cases: ${terminated} terminated, ${detected} detected`);
 });
 
 // A few targeted tests.

@@ -75,8 +75,9 @@ const bits = n => {
   return n < 9007199254740992n ? Math.ceil(Math.log2(Number(n) + 1)) : n.toString(16).length * 4;
 };
 
-const tooLarge = () =>
-  new LangError(`the numbers become too large (more than ${Math.floor(WOMBAT_MAX_BITS * Math.log10(2))} digits)`);
+const tooLarge = () => Object.assign(
+  new LangError(`the numbers become too large to compute exactly (more than ${Math.floor(WOMBAT_MAX_BITS * Math.log10(2))} digits)`),
+  { tooLarge: true });
 
 /** Stop when numbers get too large (they could take very long, or use up the memory). */
 function checkSize(n) {
@@ -260,6 +261,349 @@ function execWombat(stmts, env, ctx) {
   }
 }
 
+// ---------------------------------------------------------------- estimate
+//
+// Next to the exact evaluation, an estimate: it computes exactly as long as the numbers stay below
+// the limit, and beyond it with approximate numbers LN = { h, x }, standing for 2^2^…^2^x (h times
+// 2^) with a floating-point x (canonical: h = 0 and 0 <= x < 2^1023, or h >= 1 and 1023 <= x < 2^1023;
+// h is a floating-point number, too, so towers can be very high).
+// A loop whose summary would become too large runs a few iterations, recognizes how each variable
+// grows, and extrapolates to all iterations: by +d each time (also quadratically), by +d each time
+// at a logarithmic level (e.g. doubling: log2 grows by 1), or by one level of the tower each time.
+// The result is an estimate, not a bound: it can be wrong where a loop changes its behaviour after
+// the iterations that were looked at.
+
+const LN_TOP = 2 ** 1023, LN_LOW = 1023, LOG10_2 = Math.log10(2);
+const EST_DIRECT = 64;          // loops with at most this many iterations run without extrapolation
+const EST_MAX_ITER = 40;        // iterations to look at before giving up
+const EST_MAX_WHILE = 100000;   // WHILE loops without a known count: at most this many iterations
+const EST_TIME = 1000;          // ms (after the exact evaluation)
+
+/** No estimate possible (only used inside the estimate). */
+class NoEstimate extends Error {}
+
+function lnNorm(h, x) {
+  if (!(x >= 0)) x = 0;
+  if (!Number.isFinite(h) || x === Infinity) throw new NoEstimate("beyond");
+  while (x >= LN_TOP) { x = Math.log2(x); h++; }
+  while (h >= 1 && x < LN_LOW) { x = 2 ** x; h--; }
+  return { h, x };
+}
+
+/** An exact number (BigInt) as LN. */
+function lnFromBig(n) {
+  const hex = n.toString(16), b = (hex.length - 1) * 4 + Math.floor(Math.log2(parseInt(hex[0], 16))) + 1;
+  if (b <= 1000) return { h: 0, x: Number(n) };
+  return lnNorm(1, (b - 53) + Math.log2(Number(n >> BigInt(b - 53))));
+}
+
+const isBig = v => typeof v === "bigint";
+const lnOf = v => isBig(v) ? lnFromBig(v) : v;
+const lnCmp = (a, b) => a.h !== b.h ? a.h - b.h : a.x - b.x;
+const lnZero = { h: 0, x: 0 };
+
+function lnLog2(a) {
+  return a.h >= 1 ? lnNorm(a.h - 1, a.x) : { h: 0, x: Math.log2(a.x) }; // may be negative for h = 0
+}
+
+function lnExp2(a) {
+  if (a.h >= 1) return lnNorm(a.h + 1, a.x);
+  return a.x >= LN_LOW ? lnNorm(1, a.x) : lnNorm(0, 2 ** a.x);
+}
+
+function lnAdd(a, b) {
+  if (lnCmp(a, b) < 0) [a, b] = [b, a];
+  if (b.h === 0 && b.x === 0) return a;
+  if (a.h === 0) return lnNorm(0, a.x + b.x);
+  if (a.h === 1) {
+    const diff = (b.h === 0 ? Math.log2(b.x) : b.x) - a.x;
+    return diff < -60 ? a : lnNorm(1, a.x + Math.log2(1 + 2 ** diff));
+  }
+  return a; // the smaller one does not matter
+}
+
+function lnMul(a, b) {
+  if ((a.h === 0 && a.x === 0) || (b.h === 0 && b.x === 0)) return lnZero;
+  if (a.h === 0 && b.h === 0 && a.x * b.x < LN_TOP) return { h: 0, x: a.x * b.x };
+  const la = lnLog2(a), lb = lnLog2(b); // log2 of the product: la + lb
+  let sum;
+  if (la.h === 0 && lb.h === 0) sum = { h: 0, x: la.x + lb.x };
+  else if (la.h === 0 && la.x < 0) sum = lb; // a < 1: hardly changes b
+  else if (lb.h === 0 && lb.x < 0) sum = la;
+  else sum = lnAdd(la, lb);
+  return lnExp2(sum);
+}
+
+// Numbers of the estimate: exact (BigInt, below the limit) or approximate (LN, above it).
+function hyAdd(a, b) {
+  if (isBig(a) && isBig(b)) { const s = a + b; return bits(s) > WOMBAT_MAX_BITS ? lnFromBig(s) : s; }
+  return lnAdd(lnOf(a), lnOf(b));
+}
+
+function hyMul(a, b) {
+  if (isBig(a) && isBig(b)) {
+    if (a === 0n || b === 0n) return 0n;
+    if (bits(a) + bits(b) <= WOMBAT_MAX_BITS) return a * b;
+  }
+  return lnMul(lnOf(a), lnOf(b));
+}
+
+const hyIsZero = v => isBig(v) && v === 0n;
+const hyEqual = (a, b) => isBig(a) && isBig(b) ? a === b : !isBig(a) && !isBig(b) && lnCmp(a, b) === 0;
+
+/** log2 applied `level` times, as a floating-point number, or NaN. */
+function levelValue(v, level) {
+  let l = lnOf(v);
+  for (let i = 0; i < level; i++) {
+    if (l.h === 0 && l.x <= 0) return NaN;
+    l = lnLog2(l);
+  }
+  return l.h === 0 ? l.x : NaN;
+}
+
+const nearlyEqual = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a), Math.abs(b)) + 1e-12;
+
+/** How a variable grows, from its values after successive iterations (oldest first); or null. */
+function growth(vals) {
+  const last = vals[vals.length - 1];
+  if (vals.every(v => hyEqual(v, last))) return { kind: "same" };
+  if (vals.every(isBig)) {
+    const d = vals.slice(1).map((v, i) => v - vals[i]);
+    if (d.every(x => x === d[0])) return { kind: "linear", d: d[0] };
+    const dd = d.slice(1).map((x, i) => x - d[i]);
+    if (dd.length >= 3 && dd.every(x => x === dd[0])) return { kind: "quadratic", d: d[d.length - 1], dd: dd[0] };
+  }
+  for (let level = 1; level <= 3; level++) {
+    const L = vals.map(v => levelValue(v, level));
+    if (!L.every(Number.isFinite)) continue;
+    const e = L.slice(1).map((x, i) => x - L[i]);
+    if (e.every(x => x > 0 && nearlyEqual(x, e[e.length - 1]))) return { kind: "level", level, L: L[L.length - 1], e: e[e.length - 1] };
+  }
+  if (vals.every(v => !isBig(v))) {
+    const dh = vals.slice(1).map((v, i) => v.h - vals[i].h);
+    if (dh[0] >= 1 && dh.every(x => x === dh[0]) && vals.every(v => nearlyEqual(v.x, last.x))) return { kind: "tower", dh: dh[0] };
+  }
+  return null;
+}
+
+/** The value after R more iterations of growth g, from v. */
+function extrapolate(g, v, R) {
+  const Rn = isBig(R) ? R : null;
+  switch (g.kind) {
+    case "same": return v;
+    case "linear":
+    case "quadratic": {
+      const dd = g.kind === "quadratic" ? g.dd : 0n;
+      if (g.d < 0n || dd < 0n) { // decreasing: stops at 0 (x - 1 = 0 for x = 0), estimated
+        if (Rn === null) return 0n;
+        const r = v + Rn * g.d + dd * Rn * (Rn + 1n) / 2n;
+        return r > 0n ? r : 0n;
+      }
+      // v + R·d + dd·R(R+1)/2
+      let r = hyAdd(v, hyMul(R, g.d));
+      if (dd > 0n) r = hyAdd(r, hyMul(dd, isBig(R) ? R * (R + 1n) / 2n : lnMul(R, R)));
+      return r;
+    }
+    case "level": { // the level-th logarithm grows by e per iteration
+      let l = lnAdd({ h: 0, x: Math.max(g.L, 0) }, lnMul(lnOf(R), { h: 0, x: g.e }));
+      for (let i = 0; i < g.level; i++) l = lnExp2(l);
+      return l;
+    }
+    case "tower": { // one more level (or dh more) per iteration
+      const r = isBig(R) ? Number(R) : R.h === 0 ? R.x : Infinity;
+      return lnNorm(v.h + r * g.dh, v.x);
+    }
+  }
+}
+
+function estTime(st) {
+  if (Date.now() > st.deadline) throw new NoEstimate("time");
+}
+
+/** log2 of a positive exact number, as a floating-point number. */
+const log2Big = n => lnFromBig(n).h === 0 ? Math.log2(Number(n)) : lnFromBig(n).x;
+
+/**
+ * Apply the n-th power of the affine summary G to env, approximately (`skip`: a variable not to
+ * set). The powers G^(2^k) are computed exactly as long as they stay below the limit; for a larger n,
+ * each coefficient is extrapolated from how it grows with k: exponentially (2^(r·m) for m = 2^k
+ * iterations) or polynomially (m^d). False if it grows otherwise.
+ */
+function estimatePower(G, n, env, skip = null) {
+  G = new Map(G);
+  G.delete(STEPS);
+  if (skip !== null) G.delete(skip);
+  const powers = [G]; // powers[k] = G^(2^k)
+  try {
+    while (powers.length < 64 && !(isBig(n) && 1n << BigInt(powers.length - 1) > n))
+      powers.push(sThen(powers[powers.length - 1], powers[powers.length - 1]));
+  } catch (e) { if (!e.tooLarge) throw e; }
+  const K = powers.length - 1;
+  let P = null; // the power itself, if n is small enough for it
+  if (isBig(n) && n < 1n << BigInt(K + 1)) {
+    P = new Map();
+    for (let k = 0; k <= K; k++) if ((n >> BigInt(k)) & 1n) P = sThen(P, powers[k]);
+  } else if (K < 3) return false;
+  const coefficient = (Q, v, u) => { const e = Q.get(v); return u === null ? e.c : e.t.get(u) ?? 0n; };
+  /** The coefficient (u: variable, or null for the constant) of G^n, exactly or estimated. */
+  const estimate = (v, u) => {
+    if (P) return coefficient(P, v, u);
+    const a = [K - 2, K - 1, K].map(k => coefficient(powers[k], v, u));
+    if (a.every(x => x === a[2])) return a[2];
+    if (a.some(x => x <= 0n)) return 0n; // negative constants (from x - 1): left out, estimated
+    const l = a.map(log2Big), m = 2 ** K;
+    if (nearlyEqualTo(l[2], 2 * l[1], 1e-2) && nearlyEqualTo(l[1], 2 * l[0], 1e-2)) // exponential: 2^(r·n)
+      return lnExp2(lnMul(lnOf(n), { h: 0, x: l[2] / m }));
+    const d = l[2] - l[1];
+    if (nearlyEqualTo(d, l[1] - l[0], 1e-2)) { // polynomial: a_K · (n / m)^d
+      const logN = lnLog2(lnOf(n));
+      const lg = lnAdd(lnMul(logN, { h: 0, x: d }), { h: 0, x: Math.max(0, l[2] - d * K) });
+      return lnExp2(lg);
+    }
+    throw new NoEstimate("unknown growth");
+  };
+  const values = [...G.keys()].map(v => {
+    let r = estimate(v, null);
+    if (isBig(r) && r < 0n) r = 0n;
+    for (const u of new Set([...G.get(v).t.keys(), ...(P ?? powers[K]).get(v).t.keys()]))
+      r = hyAdd(r, hyMul(estimate(v, u), env.get(u) ?? 0n));
+    return [v, r];
+  });
+  for (const [v, x] of values) env.set(v, x);
+  return true;
+}
+
+const nearlyEqualTo = (a, b, rel) => Math.abs(a - b) <= rel * Math.max(Math.abs(a), Math.abs(b));
+
+/** All variables as unknowns: summaries that do not depend on the current values. */
+const genericSym = env => ({ env: new Map(), assigned: new Set([...env.keys()]) });
+
+/** Run `body` n times (n exact or approximate), extrapolating if there are many iterations. */
+function estimateLoop(n, body, env, st) {
+  if (isBig(n) && n <= BigInt(EST_DIRECT)) {
+    for (let i = 0n; i < n; i++) { estTime(st); execEstimate(body, env, st); }
+    return;
+  }
+  // an affine summary: its n-th power
+  const G = trySummary(() => loopIteration(body, genericSym(env)));
+  if (G && estimatePower(G, n, env)) { st.approximate = true; return; }
+  // else: look at some iterations and extrapolate
+  const vars = [...assignedIn(body)];
+  const history = [];
+  for (let i = 0n; ; i++) {
+    if (isBig(n) && i >= n) return;
+    history.push(vars.map(v => env.get(v)));
+    if (history.length > 6) history.shift();
+    if (history.length >= 4) {
+      const plan = vars.map((v, k) => growth(history.map(h => h[k])));
+      if (plan.every(g => g)) {
+        const R = isBig(n) ? n - i : n;
+        vars.forEach((v, k) => env.set(v, extrapolate(plan[k], env.get(v), R)));
+        st.approximate = true;
+        return;
+      }
+    }
+    if (i >= EST_MAX_ITER) throw new NoEstimate("no pattern");
+    estTime(st);
+    execEstimate(body, env, st);
+  }
+}
+
+/** Apply an exact summary, if the numbers stay below the limit; false if not. */
+function tryExact(f) {
+  try { f(); return true; } catch (e) { if (e.tooLarge) return false; throw e; }
+}
+
+/** Execute statements for the estimate (env: exact or approximate numbers, and STEPS). */
+function execEstimate(stmts, env, st) {
+  for (const s of stmts) {
+    if (s.type === "assign") {
+      const v = env.get(s.x);
+      env.set(s.x, s.y === null ? 0n : s.op === "+" ? hyAdd(v, 1n) : !isBig(v) ? v : v > 0n ? v - 1n : 0n);
+      continue;
+    }
+    const c = counter(s);
+    const exact = [...env.values()].every(isBig);
+    const sym = { env, assigned: new Set([...assignedIn(s.body), STEPS]) };
+    if (s.type === "loop") {
+      const n = env.get(c);
+      if (hyIsZero(n)) continue;
+      if (exact) {
+        const G = trySummary(() => loopIteration(s.body, sym));
+        if (G && tryExact(() => applySummary(sPower(G, n), env))) continue;
+      }
+      estimateLoop(n, s.body, env, st);
+    } else {
+      if (hyIsZero(env.get(c))) continue;
+      if (exact) {
+        const G = trySummary(() => whileIteration(s, sym, true));
+        if (G?.nonTerminating) throw new NoEstimate("does not terminate");
+        if (G && tryExact(() => applySummary(sPower(G, env.get(c)), env))) continue;
+      }
+      // a count-down loop (whatever the values): it runs as often as c says
+      const G = trySummary(() => whileIteration(s, genericSym(env), true));
+      if (G && !G.nonTerminating) {
+        if (estimatePower(G, env.get(c), env, c)) st.approximate = true;
+        else estimateLoop(env.get(c), s.body, env, st);
+        env.set(c, 0n);
+        continue;
+      }
+      for (let i = 0; !hyIsZero(env.get(c)); i++) {
+        if (i >= EST_MAX_WHILE) throw new NoEstimate("unknown number of iterations");
+        estTime(st);
+        execEstimate(s.body, env, st);
+      }
+    }
+  }
+}
+
+const NO_ESTIMATE = {
+  "beyond": "too large even for an estimate",
+  "time": "the estimate takes too long",
+  "does not terminate": "the program does not terminate",
+};
+
+/**
+ * The estimate of all variables: Map(variable → { value, text, approximate }), or { failed: reason }
+ * (no pattern found, too high a tower, or no time left).
+ */
+function estimateWombat(program, time = EST_TIME) {
+  const env = new Map([[program.output, 0n], ...program.vars.map(v => [v, 0n]), [STEPS, 0n]]);
+  const st = { deadline: Date.now() + time, approximate: false };
+  const saved = wombatCtx;
+  wombatCtx = { deadline: st.deadline, timeLimit: time }; // for checkTime in summaries
+  try {
+    execEstimate(program.body, env, st);
+  } catch (e) {
+    if (e instanceof StepLimitError) return { failed: NO_ESTIMATE.time };
+    if (e instanceof NoEstimate || e.tooLarge) return { failed: NO_ESTIMATE[e.message] ?? "no pattern found to extrapolate the loops" };
+    throw e;
+  } finally {
+    wombatCtx = saved;
+  }
+  env.delete(STEPS);
+  return new Map([...env].map(([v, x]) => [v, {
+    value: x, text: isBig(x) ? formatNumber(x) : lnFormat(x), approximate: !isBig(x) || st.approximate }]));
+}
+
+/** An approximate number for the output: 1.234E5678, 10^1.234E5678, 10^10^…^10^1.234E5678 (k times 10^). */
+function lnFormat(l) {
+  let k = 0, cur = l;
+  while (!(cur.h === 0 && cur.x < 1e15)) { // take log10 until it is an ordinary number
+    if (cur.h > 6) { k += cur.h - 6; cur = { h: 6, x: cur.x }; continue; } // high up, log10 ≈ one level less
+    cur = lnMul(lnLog2(cur), { h: 0, x: LOG10_2 });
+    k++;
+  }
+  if (k === 0) return formatNumber(BigInt(Math.round(cur.x)));
+  // the number is 10^10^…^10^y (k times 10^), y = cur.x; the top 10^y as m E e
+  let e = Math.floor(cur.x), m = 10 ** (cur.x - e);
+  if (m >= 9.9995) { m = 1; e++; }
+  const top = `${m.toFixed(3)}E${e}`;
+  if (k <= 4) return "10^".repeat(k - 1) + top;
+  const times = k - 1 < 1e15 ? String(Math.round(k - 1)) : (k - 1).toPrecision(4).replace("e+", "E");
+  return `10^10^…^10^${top} (${times} times 10^)`;
+}
+
 /**
  * Run a WOMBAT program: no inputs, a time limit instead of a step limit, accelerated loops.
  * ctx.timeLimit may be given (ms; for tests), else WOMBAT_TIME_LIMIT.
@@ -270,18 +614,27 @@ function runWombat(program, inputs, ctx) {
   const env = initVars(program, inputs, ctx);
   env.set(STEPS, 0n); // the steps of accelerated loops; ctx.steps counts the others
   wombatCtx = ctx;
+  let result;
   try {
     execWombat(program.body, env, ctx);
-    return env.get(program.output);
+    result = env.get(program.output);
   } catch (e) {
-    if (e instanceof RangeError && /BigInt/i.test(e.message)) throw tooLarge(); // should not happen (aMul)
-    throw e;
+    const error = e instanceof RangeError && /BigInt/i.test(e.message) ? tooLarge() : e; // RangeError: should not happen (aMul)
+    // too large, or too long: perhaps it can be estimated (ctx.estimate, shown instead of the variables)
+    if (error.tooLarge || error instanceof StepLimitError) {
+      wombatCtx = null;
+      ctx.estimate = estimateWombat(program, Math.min(EST_TIME, timeLimit));
+    }
+    throw error;
   } finally {
     wombatCtx = null;
     ctx.steps = BigInt(ctx.steps) + env.get(STEPS);
     env.delete(STEPS);
     ctx.vars = env;
   }
+  // large numbers: the estimate side by side, for comparison
+  if ([...env.values()].some(v => bits(v) > 100)) ctx.estimate = estimateWombat(program, Math.min(EST_TIME, timeLimit));
+  return result;
 }
 
 // ---------------------------------------------------------------- language
@@ -325,6 +678,7 @@ LANGUAGES.push({
   // limit, the size is shown, a name for sharing
   noInputs: true,
   noTrace: true,
+  noSteps: true, // not shown: with acceleration, the steps say little about the effort
   timeLimit: WOMBAT_TIME_LIMIT,
   noVerification: true,
   size: program => wombatSize(program.body),
@@ -333,16 +687,10 @@ LANGUAGES.push({
     {
       inputs: "", code:
 `PROGRAM Doubling
-OUTPUT x
 
-// size 5, result 8
-x = x + 1
-x = x + 1
-LOOP (x) {        // 2 times (the value of x at the start)
-  LOOP (x) {      // doubles x
-    x = x + 1
-  }
-}
+// size 6, result x0 = 4
+x1 = x1 + 1; x1 = x1 + 1;
+WHILE (x1 != 0) { x1 = x1 - 1; x0 = x0 + 1; x0 = x0 + 1 }
 ` },
   ],
 });

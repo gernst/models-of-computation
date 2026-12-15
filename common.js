@@ -28,7 +28,7 @@ function tick(ctx) {
   if (++ctx.steps > ctx.maxSteps)
     throw new StepLimitError(`no result after ${ctx.maxSteps} steps (step limit reached)`);
   if (ctx.deadline !== undefined && ctx.steps % 65536 === 0 && Date.now() > ctx.deadline)
-    throw new StepLimitError(`no result after ${ctx.timeLimit / 1000} s (time limit reached; ${ctx.steps} steps)`);
+    throw new StepLimitError(`no result after ${ctx.timeLimit / 1000} s (time limit reached)`);
 }
 
 /**
