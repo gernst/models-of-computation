@@ -7,15 +7,26 @@ const MAX_DEPTH = 1000; // maximal nesting of function calls
 
 // ---------------------------------------------------------------- parser
 
-/** Program ::= [INPUT var, …, var] [OUTPUT var] (Stmt | Fun)*   (withLoop: LOOP is a statement, too) */
-function parseWhile(code, withLoop = false) {
+/**
+ * Program ::= [INPUT var, …, var] [OUTPUT var] (Stmt | Fun)*   (withLoop: LOOP is a statement, too)
+ * Options (used by WOMBAT, lang-wombat.js):
+ *   noProcedures  FUN, DEF and calls are not allowed; the value is the language's name, for messages
+ *   noInputs      no INPUT line: the program has no inputs
+ *   allZero       all variables start at 0, so there is no check that they have a value
+ */
+function parseWhile(code, withLoop = false, options = {}) {
   const p = new Parser(code);
   p.withLoop = withLoop;
+  p.noProcedures = options.noProcedures ?? null;
   p.keywords = withLoop ? WHILE_LOOP_KEYWORDS : WHILE_KEYWORDS;
   p.vars = new Set();  // variables of the part being parsed (main program or one function)
   p.funs = new Map();  // name -> function
   p.calls = [];        // all calls, checked at the end (functions may be used before their definition)
   const header = parseHeader(p, whileVar);
+  if (options.noInputs) {
+    if (header.inputs) throw new LangError(`${options.noInputs} programs have no inputs (no INPUT line)`, header.inputLine);
+    header.inputs = [];
+  }
   const body = parseWhileBlock(p, true);
   if (!p.done()) p.error("'}' without matching '{'");
   for (const c of p.calls) {
@@ -25,6 +36,7 @@ function parseWhile(code, withLoop = false) {
       throw new LangError(`procedure '${c.f}' has ${f.params.length} parameter(s), but is called with ${c.args.length}`, c.line);
   }
   const warnings = [];
+  if (options.allZero) return { ...header, vars: [...p.vars], body, funs: p.funs, warnings };
   checkWhileInit(body, startState(header), warnings);
   for (const f of p.funs.values()) {
     const st = new InitState(f.params, false);
@@ -60,7 +72,7 @@ function checkWhileInit(stmts, st, warnings) {
 function parseWhileBlock(p, top = false) {
   const stmts = [];
   for (p.skipSemicolons(); !p.done() && !p.at("}"); p.skipSemicolons()) {
-    if (top && (p.atKeyword("FUN") || (p.withLoop && p.atKeyword("DEF")))) parseFun(p);
+    if (top && !p.noProcedures && (p.atKeyword("FUN") || (p.withLoop && p.atKeyword("DEF")))) parseFun(p);
     else stmts.push(parseWhileStmt(p));
   }
   return stmts;
@@ -156,6 +168,8 @@ function parseWhileStmt(p) {
     return { type: "loop", x, body: parseBraces(p), line };
   }
   if (p.atKeyword("INPUT") || p.atKeyword("OUTPUT")) p.error("INPUT and OUTPUT must come before the first statement");
+  if (p.noProcedures && (p.atKeyword("FUN") || p.atKeyword("DEF")))
+    p.error(`procedures (DEF) are not part of ${p.noProcedures} programs`);
   if (p.atKeyword("FUN") || (p.withLoop && p.atKeyword("DEF")))
     p.error("procedures can only be defined at the top level, not inside a block or procedure");
   if (p.atKeyword("DEF")) p.error("DEF is not part of WHILE programs; use the language WHILE + LOOP");
@@ -163,10 +177,11 @@ function parseWhileStmt(p) {
 
   // reset, increment, decrement, call:  x = 0  |  x = x + 1  |  x = x - 1  |  x = f(a, …)
   const x = whileVar(p);
-  const only = `only  ${x} = 0,  ${x} = ${x} + 1  and  ${x} = ${x} - 1` + (p.withLoop ? `, and calls  ${x} = f(…),  are allowed` : "  are allowed");
+  const only = `only  ${x} = 0,  ${x} = ${x} + 1  and  ${x} = ${x} - 1` + (p.withLoop && !p.noProcedures ? `, and calls  ${x} = f(…),  are allowed` : "  are allowed");
   if (p.at("=") || p.at(":=")) p.next(); // := is accepted, too
   else p.error(`expected '=' after '${x}'`);
   if (p.peek()?.type === "id" && p.tokens[p.pos + 1]?.value === "(") {
+    if (p.noProcedures) p.error(only);
     const f = p.next().value;
     p.expect("(");
     const args = [];
@@ -309,7 +324,7 @@ LANGUAGES.push({
   signature: program => ({ inputs: program.inputs, output: program.output }),
   examples: [
     {
-      name: "Addition", inputs: "3, 4", code:
+      inputs: "3, 4", code:
 `PROGRAM Addition
 INPUT x, y
 OUTPUT z
@@ -325,7 +340,7 @@ WHILE (y != 0) {
 }
 ` },
     {
-      name: "Subtraction", inputs: "5, 3", code:
+      inputs: "5, 3", code:
 `PROGRAM Subtraction
 INPUT x, y
 OUTPUT diff
@@ -343,7 +358,7 @@ WHILE (y != 0) {        // diff = diff - y, but not below 0
 }
 ` },
     {
-      name: "Multiplication", inputs: "3, 4", code:
+      inputs: "3, 4", code:
 `PROGRAM Multiplication
 INPUT x, y
 OUTPUT p
@@ -364,7 +379,7 @@ WHILE (y != 0) {
 }
 ` },
     {
-      name: "Fibonacci", inputs: "10", code:
+      inputs: "10", code:
 `PROGRAM Fibonacci
 INPUT n
 OUTPUT f
@@ -393,7 +408,7 @@ WHILE (n != 0) {
 }
 ` },
     {
-      name: "Infinite loop", inputs: "1", code:
+      inputs: "1", code:
 `PROGRAM InfiniteLoop
 // Terminates only for n = 0 (try the step limit).
 INPUT n
@@ -404,7 +419,7 @@ WHILE (n != 0) {
 }
 ` },
     {
-      name: "Ackermann", inputs: "2, 2", code:
+      inputs: "2, 2", code:
 `PROGRAM Ackermann
 INPUT m, n
 OUTPUT a
@@ -536,7 +551,7 @@ LANGUAGES.push({
   signature: program => ({ inputs: program.inputs, output: program.output }),
   examples: [
     {
-      name: "Sum 1 + … + n", inputs: "4", code:
+      inputs: "4", code:
 `PROGRAM Sum
 INPUT n
 OUTPUT s
@@ -551,7 +566,7 @@ WHILE (n != 0) {
 }
 ` },
     {
-      name: "Fibonacci", inputs: "10", code:
+      inputs: "10", code:
 `PROGRAM Fibonacci
 INPUT n
 OUTPUT x
@@ -579,7 +594,7 @@ LOOP (n) {
 }
 ` },
     {
-      name: "Division", inputs: "15, 5", code:
+      inputs: "15, 5", code:
 `PROGRAM Division
 INPUT x, y
 OUTPUT q

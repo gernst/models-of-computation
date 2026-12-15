@@ -19,6 +19,7 @@ Open `index.html` in a browser (double-click works).
   ```
   This is testing, not a proof.
 - Every program the user writes or edits is kept in the browser (`localStorage`, no limit) and listed under "Your programs" in the Example menu; unchanged examples are not stored. Loading an example never deletes anything, and Delete can be undone. Shared programs are never changed: editing one creates a copy. On page load (and when switching languages), the example or program that was open last is shown again; if there is none, the most recently edited program, else the first example. Export and import of programs (`transfer.js`) is implemented but disabled: `index.html` does not load it, so it is not part of the page or the bundle. Increasing `STORAGE_VERSION` in `programs.js` deletes all saved programs, so only do that if the stored format changes; changed examples need no new version.
+- **Links:** `index.html#lang=whileloop&ex=Sum` opens the example `Sum` of WHILE + LOOP. `lang` is a language id or name; `ex` is the name an example declares in its `PROGRAM` line (case does not matter), looked up in that language or, without `lang`, in the first language in menu order that has it. If no example has that name, `ex` is the id of a shared program (permalink, `#ex=<id>`). `#lang=primrec` only switches the language. Links with `?` instead of `#` work too (the old tool's permalinks were `?ex=<id>`); the address bar then shows them with `#`. While an unchanged example is open, the address bar shows its link; editing it removes the link.
 
 ## Files
 
@@ -30,11 +31,12 @@ Open `index.html` in a browser (double-click works).
 | `common.js` | tokenizer, `Parser` helper, step counting, INPUT/OUTPUT header and variables, `ENSURES`/`REQUIRES` checker |
 | `lang-loop.js` | LOOP over the natural numbers |
 | `lang-while.js` | WHILE and WHILE + LOOP |
+| `lang-wombat.js` | WOMBAT, for the Wombat challenge: WHILE + LOOP without inputs and procedures |
 | `lang-primrec.js` | PRIMREC, primitive recursion: `zero`, `succ`, `pi[n,i]`, `COMP(…)`, `REC(g,h)` |
 | `lang-primfun.js` | PRIMFUN: primitive recursion as equations, `FUN f(x, y + 1) = …` |
 | `programs.js` | the user's programs in the browser (history, Delete) |
 | `transfer.js` | export and import of programs as a file; **disabled** (not loaded by `index.html`) |
-| `permalink.js` | permalinks: stored with `save-perma.php`, loaded from `experiments/perma/<id>.prog`; `PERMALINK_SERVER = "./"`: next to the page (off when opened as a file) |
+| `permalink.js` | links `#lang=…&ex=…` (or `?…`) (`parseLink`); permalinks: stored with `save-perma.php`, loaded from `experiments/perma/<id>.prog`; `PERMALINK_SERVER = "./"`: next to the page (off when opened as a file) |
 | `test.js` | `node test.js` runs every example and some unit tests |
 
 ## Adding a language
@@ -46,17 +48,20 @@ Open `index.html` in a browser (double-click works).
      id: "foo",                     // used for saving code in the browser
      name: "FOO",                   // shown in the dropdown
      help: "syntax summary …",      // shown under "Syntax help"
-     examples: [{ name: "Addition", inputs: "3, 4", code: "…" }],
+     examples: [{ inputs: "3, 4", code: "PROGRAM Addition\n…" }], // the name comes from the PROGRAM line
      parse(code) { … return program; },          // throw new LangError(msg, line) on errors
      run(program, inputs, ctx) { … return result; }, // inputs: BigInt[]; call tick(ctx) once per step;
                                                      // optionally set ctx.vars = Map(name → value) to list variables
      keywords: ["FOO", "BAR"],      // highlighted in the editor (add keywordsAnyCase: true if case does not matter)
      signature: program => ({ inputs: ["x", "y"], output: "sum" }), // optional; default x1, x2, … and x0
+     // optional, for the page: integers: true (always over the integers), noInputs, noVerification,
+     // noTrace (hide those parts), timeLimit: ms (shown instead of the step limit; run must enforce it,
+     // with ctx.deadline), size: program => n (shown next to Run), shareName (a name field for sharing)
    });
    ```
 
 2. Add `<script src="lang-foo.js"></script>` to `index.html`, before `app.js`.
-3. Run `node test.js`. Every example is run; add its specification to `SPECS` in `test.js` to have it checked as well.
+3. Run `node test.js`. Every example must start with a `PROGRAM` line whose name is unique in the language (the menu and links use it). Every example is run; add its specification to `SPECS` in `test.js` to have it checked as well.
 
 Helpers from `common.js`:
 - `new Parser(code)` with `peek`, `next`, `at`, `atKeyword`, `expect`, `expectKeyword`, `number` and `error`.
@@ -89,6 +94,7 @@ You can also push to GitHub or GitLab and enable Pages for the repository root.
 - **LOOP** computes on natural numbers, and the number of `LOOP (x)` iterations is fixed when the loop starts.
 - **WHILE** computes on natural numbers, like LOOP. Until 16 Nov 2026 WHILE and WHILE + LOOP computed on the integers (`x - 1` could become negative); to grade solutions written then, the checkbox **Integers (old)** brings back that semantics for the program in the editor, and a permalink saved before the cutoff (`WHILE_INTEGERS_BEFORE` in `lang-while.js`, end of 16 Nov) opens with it switched on. The save time is the `Last-Modified` header of `experiments/perma/<id>.prog`; without that header the checkbox must be set by hand. Like LOOP it has no general assignment: only `x = 0`, `x = x + 1` and `x = x - 1` (modified subtraction: `0 - 1 = 0`). WHILE programs contain no LOOP and no IF; conditions are single tests `(x != 0)`. (Functions with `FUN … RETURN` are still implemented in `lang-while.js` but no longer documented or used in the examples.)
 - **WHILE + LOOP** is WHILE with `LOOP (x) { … }` in addition (defined in `lang-while.js`, same parser with a flag): the number of iterations is the value of x at the start, none if it is 0; LOOP over a variable without a value is an error, as in LOOP. It also has procedures: `DEF f(a, b) { … RETURN r }`, called as `x = f(y, 3)`, with parameters passed by value and local variables (the same machinery as the undocumented `FUN` in WHILE).
+- **WOMBAT** (`lang-wombat.js`) is the language of the Wombat challenge (a busy beaver for WHILE + LOOP programs): a program without inputs should terminate with an output as large as possible for its size. It is WHILE + LOOP without procedures and without INPUT, over the natural numbers (`0 - 1 = 0`); all variables start at 0, without warnings. There is no Trace and no step limit: every run stops after 5 s (`WOMBAT_TIME_LIMIT`; `tick` checks `ctx.deadline` every 65536 steps), and the page says "Running …" meanwhile. The size is the number of statements (a loop counts 1 plus its body) and is shown next to Run; instead of Inputs and Verification there is an optional Name for sharing, which is only kept in the browser for now (where it is stored on the server is not decided yet). Its interpreter (`runWombat`) accelerates loops: when a loop is reached, one iteration is summarized as an affine map of the variables (the step counter included, so the steps stay exact), and `LOOP` and count-down `WHILE` loops apply its n-th power; variables the loop does not assign are constants meanwhile, inner loops are summarized too, and `x - 1` only where `x ≥ 1` is certain. Loops that cannot be summarized run iteration by iteration. A `WHILE` whose variable can never become 0 again is reported as not terminating; numbers over 2^20 bits (`WOMBAT_MAX_BITS`) stop the program. `test.js` compares it with step-by-step execution (results, all variables and steps) on the examples, typical loops and 2000 random programs.
 - **LOOP** has no general assignment: the only statements are `x = 0` (reset), `x = x + 1` (increment) and `LOOP (x) { … }`. Copying and subtraction are programmed with loops.
 - **Static checks (LOOP/WHILE):** a variable has a value if it is an input or certainly assigned before (assignments in loop bodies do not count after the loop). `LOOP (x)` over a variable without a value is an error; reading one is a warning, shown above the result.
 - **All languages:** an optional first line `PROGRAM <name>` names the program (only comments may come before it); the name is shown in the Example menu under "Your programs".

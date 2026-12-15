@@ -8,14 +8,14 @@ const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]).filt
 if (!scripts.includes("transfer.js")) scripts.push("transfer.js"); // export/import: tested even while disabled
 const storage = new Map(); // stands in for the browser's localStorage
 const localStorage = { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)) };
-const ctx = vm.createContext({ console, localStorage });
+const ctx = vm.createContext({ console, localStorage, URLSearchParams });
 for (const f of scripts) vm.runInContext(fs.readFileSync(path.join(__dirname, f), "utf8"), ctx, { filename: f });
-const { LANGUAGES, LangError, checkProgram, splitDirectives,
-        encodePermalinkProgram, decodePermalinkProgram, permalinkIdFrom,
+const { LANGUAGES, LangError, StepLimitError, runWhile, formatNumber, checkProgram, splitDirectives,
+        encodePermalinkProgram, decodePermalinkProgram, permalinkIdFrom, parseLink, exampleLink, exampleName,
         loadPrograms, savePrograms, recordEdit, addProgram, deleteProgram, dropEmptyPrograms, programLabel, STORAGE_VERSION,
         exportPrograms, planImport, applyImport } =
-  vm.runInContext(`({ LANGUAGES, LangError, checkProgram, splitDirectives,
-    encodePermalinkProgram, decodePermalinkProgram, permalinkIdFrom,
+  vm.runInContext(`({ LANGUAGES, LangError, StepLimitError, runWhile, formatNumber, checkProgram, splitDirectives,
+    encodePermalinkProgram, decodePermalinkProgram, permalinkIdFrom, parseLink, exampleLink, exampleName,
     loadPrograms, savePrograms, recordEdit, addProgram, deleteProgram, dropEmptyPrograms, programLabel, STORAGE_VERSION,
     exportPrograms, planImport, applyImport })`, ctx);
 
@@ -45,29 +45,30 @@ const SPECS = {
   "while/Multiplication": "p == x * y",
   "while/Fibonacci": "", // not expressible in ENSURES; see the test below
   "while/Ackermann": "", // see the test below
-  "whileloop/Sum 1 + … + n": "2 * s == n * (n + 1)",
+  "whileloop/Sum": "2 * s == n * (n + 1)",
   "whileloop/Fibonacci": "", // see the test below
   "whileloop/Division": "q == x / y",
+  "wombat/Doubling": "x == 8",
   "primrec/Addition": "x0 == x1 + x2",
   "primrec/Predecessor": "x0 == IF x1 == 0 THEN 0 ELSE x1 - 1",
   "primfun/Addition": "add == x + y",
   "primfun/Predecessor": "pred == IF y == 0 THEN 0 ELSE y - 1",
   "primfun/Factorial": "", // see the test below
-  "murec/Count up": "x0 == x1",
-  "murec/Square root": "x0 * x0 <= x1 AND x1 < (x0 + 1) * (x0 + 1)",
+  "murec/CountUp": "x0 == x1",
+  "murec/SquareRoot": "x0 * x0 <= x1 AND x1 < (x0 + 1) * (x0 + 1)",
   "murec/Collatz": "", // see the test below
 };
 
 // Every example parses and runs, and satisfies its specification.
 for (const lang of LANGUAGES) {
   for (const ex of lang.examples) {
-    test(`${lang.name} / ${ex.name}`, () => {
+    test(`${lang.name} / ${exampleName(ex)}`, () => {
       const warnings = lang.parse(splitDirectives(ex.code).code).warnings ?? [];
       assert(warnings.length === 0, "warnings: " + warnings.map(w => `line ${w.line}: ${w.message}`).join("; "));
-      if (ex.name === "Infinite loop" || ex.name === "Undefined") return;
+      if (["InfiniteLoop", "Undefined"].includes(exampleName(ex))) return; // do not terminate
       const inputs = (ex.inputs ?? "").split(/[\s,]+/).filter(Boolean);
       run(lang.id, ex.code, inputs);
-      const spec = SPECS[`${lang.id}/${ex.name}`];
+      const spec = SPECS[`${lang.id}/${exampleName(ex)}`];
       assert(spec !== undefined, "no entry in SPECS");
       if (spec) {
         const r = checkProgram(lang, ex.code + "\nENSURES " + spec, 4, 1e6);
@@ -76,6 +77,178 @@ for (const lang of LANGUAGES) {
     });
   }
 }
+
+// Every example declares its name (shown in the menu, used in links), unique in its language.
+test("examples: names from PROGRAM lines, unique per language", () => {
+  for (const lang of LANGUAGES) {
+    const names = lang.examples.map(ex => exampleName(ex));
+    names.forEach((n, i) => assert(n !== null, `${lang.name}: example ${i + 1} has no PROGRAM line`));
+    const lower = names.map(n => n.toLowerCase());
+    const dup = lower.find((n, i) => lower.indexOf(n) !== i);
+    assert(dup === undefined, `${lang.name}: two examples are called '${dup}'`);
+  }
+});
+
+test("links: #lang=…&ex=… and ?lang=…&ex=…", () => {
+  assert(parseLink("", LANGUAGES) === null && parseLink("?", LANGUAGES) === null && parseLink("#top", LANGUAGES) === null, "no link");
+  let old = parseLink("#lang=whileloop&ex=Sum", LANGUAGES);
+  assert(old.lang.id === "whileloop" && old.example !== undefined, "#");
+  old = parseLink("#ex=1700000000-42", LANGUAGES);
+  assert(old.permalink === "1700000000-42", "#ex=<id>");
+  let l = parseLink("?lang=whileloop&ex=Sum", LANGUAGES);
+  assert(l.lang.id === "whileloop" && exampleName(l.lang.examples[l.example]) === "Sum" && !l.error, "example");
+  l = parseLink("?lang=WHILE%20%2B%20LOOP&ex=fibonacci", LANGUAGES);
+  assert(l.lang.id === "whileloop" && exampleName(l.lang.examples[l.example]) === "Fibonacci", "language name, any case");
+  l = parseLink("?ex=Fibonacci", LANGUAGES);
+  assert(l.lang.id === "while", "without lang: the first language with this example");
+  l = parseLink("?ex=Ackermann", LANGUAGES);
+  assert(l.lang.id === "while" && l.example !== undefined, "found in a later language");
+  l = parseLink("?lang=primrec", LANGUAGES);
+  assert(l.lang.id === "primrec" && l.example === undefined && l.permalink === undefined && !l.error, "language only");
+  l = parseLink("?ex=a7Kx3q", LANGUAGES);
+  assert(l.permalink === "a7Kx3q" && l.lang === null && l.example === undefined, "permalink");
+  l = parseLink("?lang=while&ex=Sum", LANGUAGES); // Sum is in WHILE + LOOP only
+  assert(l.permalink === "Sum" && l.lang.id === "while", "not an example of this language: a permalink id");
+  l = parseLink("?lang=cobol&ex=Addition", LANGUAGES);
+  assert(/unknown language/.test(l.error) && l.lang.id === "loop" && l.example === 0, "unknown language");
+  l = parseLink("?lang=loop&ex=no%20such", LANGUAGES);
+  assert(/no example 'no such' in LOOP/.test(l.error) && l.permalink === undefined, "not an id");
+  for (const lang of LANGUAGES)
+    lang.examples.forEach((ex, i) => {
+      const r = parseLink("#" + exampleLink(lang, ex), LANGUAGES);
+      assert(r.lang === lang && r.example === i, `round trip ${lang.id}/${exampleName(ex)}`);
+    });
+});
+
+test("formatNumber: in full up to 30 digits, else shortened", () => {
+  assert(formatNumber(123n) === "123" && formatNumber(10n ** 29n) === "1" + "0".repeat(29), "short numbers in full");
+  assert(formatNumber(10n ** 30n + 123456789n) === "1.000000E30 (31 digits)", formatNumber(10n ** 30n + 123456789n));
+  assert(formatNumber(1006928n * 10n ** 8114n + 5n) === "1.006928E8120 (8121 digits)", "E8120");
+  assert(formatNumber(-(2n ** 200n)) === "-1.606938E60 (61 digits)", formatNumber(-(2n ** 200n)));
+});
+
+// Two WOMBAT programs for the tests (examples of earlier versions).
+const WOMBAT_TOWER = `OUTPUT x
+x = x + 1
+x = x + 1
+LOOP (x) { LOOP (x) { LOOP (x) { x = x + 1 } } }`;  // size 6: 2 → 8 → 8·2^8 = 2048
+const WOMBAT_SLOW = `OUTPUT y
+x = x + 1; x = x + 1; x = x + 1; x = x + 1
+LOOP (x) { LOOP (x) { x = x + 1 } }
+LOOP (x) { LOOP (x) { LOOP (x) { LOOP (x) { y = y + 1 } } } }`; // size 12: x = 64, y = 64^4, 34 million steps
+
+test("WOMBAT: size, natural numbers, no inputs, no procedures, all variables start at 0", () => {
+  const w = byId("wombat");
+  const size = code => w.size(w.parse(splitDirectives(code).code));
+  assert(size("") === 0 && size("x = x + 1") === 1, "size of straight-line code");
+  assert(size("x = x + 1; LOOP (x) { WHILE (y != 0) { y = y - 1 } x = x + 1 }") === 5, "loops count 1 plus their body");
+  assert(size(w.examples[0].code) === 5, "example Doubling");
+  assert(size(WOMBAT_TOWER) === 6 && size(WOMBAT_SLOW) === 12, "Tower, Slow");
+  assert(w.parse("LOOP (y) { x = x + 1 }").warnings.length === 0, "unassigned variables are 0, no warning");
+  assert(run("wombat", "OUTPUT x\nx = x - 1", []) === 0n, "natural numbers: 0 - 1 = 0");
+  assert(run("wombat", "OUTPUT x\nx = x - 1; x = x + 1", []) === 1n, "0 - 1 + 1 = 1");
+  assert(/no inputs/.test(parseError("wombat", "INPUT n\nx0 = 0").message), "INPUT");
+  assert(/procedures/.test(parseError("wombat", "DEF f(a) { RETURN a }").message), "DEF");
+  assert(/only/.test(parseError("wombat", "x = f(y)").message), "call");
+  assert(byId("whileloop").parse("DEF f(a) { RETURN a }\nx = f(y)") !== null, "WHILE + LOOP keeps its procedures");
+});
+
+test("time limit (ctx.deadline) stops infinite loops", () => {
+  const lang = byId("whileloop");
+  const ctx = { steps: 0, maxSteps: Infinity, trace: null, timeLimit: 50, deadline: Date.now() + 50 };
+  try { lang.run(lang.parse("x1 = x1 + 1\nWHILE (x1 != 0) { x1 = x1 + 1 }"), [0n], ctx); }
+  catch (e) { assert(/time limit/.test(e.message), e.message); return; }
+  throw new Error("did not stop");
+});
+test("WOMBAT: no step limit, a time limit of 5 s", () => {
+  const w = byId("wombat"), ctx = { steps: 0, maxSteps: 10, trace: null };
+  assert(w.run(w.parse(WOMBAT_TOWER), [], ctx) === 2048n, "Tower needs more than 10 steps");
+  assert(ctx.maxSteps === Infinity && ctx.timeLimit === 5000 && ctx.deadline > Date.now(), "limits set by run");
+});
+
+// The accelerated WOMBAT interpreter must give the same results and steps as step by step (runWhile).
+function wombatBoth(code, maxSteps = 1e6) {
+  const w = byId("wombat"), program = w.parse(splitDirectives(code).code);
+  const plainCtx = { steps: 0, maxSteps, trace: null };
+  let plain;
+  try { plain = runWhile(program, [], plainCtx); } catch (e) { if (!(e instanceof StepLimitError)) throw e; plain = null; }
+  const ctx = { steps: 0, trace: null, timeLimit: 10 };
+  let fast, error = null;
+  try { fast = w.run(program, [], ctx); } catch (e) { if (!(e instanceof LangError)) throw e; error = e; }
+  return { plain, plainCtx, fast, ctx, error };
+}
+function sameRun(code, r) {
+  assert(r.error === null, `${code}\n  accelerated: ${r.error?.message}`);
+  assert(r.fast === r.plain, `${code}\n  result ${r.fast}, step by step ${r.plain}`);
+  assert(BigInt(r.ctx.steps) === BigInt(r.plainCtx.steps), `${code}\n  steps ${r.ctx.steps}, step by step ${r.plainCtx.steps}`);
+  for (const [v, x] of r.plainCtx.vars) assert(r.ctx.vars.get(v) === x, `${code}\n  ${v} = ${r.ctx.vars.get(v)}, step by step ${x}`);
+}
+
+test("WOMBAT acceleration: examples and typical loops, exact", () => {
+  const w = byId("wombat");
+  for (const ex of w.examples) sameRun(exampleName(ex), wombatBoth(ex.code, 1e8));
+  sameRun("Tower", wombatBoth(WOMBAT_TOWER, 1e6));
+  // Slow step by step: 34 million steps, too slow here; its result and steps, measured step by step
+  const ctx = { steps: 0, trace: null };
+  assert(w.run(w.parse(WOMBAT_SLOW), [], ctx) === 16777216n && ctx.steps === 33820864n, `Slow: ${ctx.steps} steps`);
+  const cases = [
+    "OUTPUT y\nx = x + 1; x = x + 1; x = x + 1\nWHILE (x != 0) { y = y + 1; y = y + 1; x = x - 1 }",            // transfer
+    "OUTPUT y\nx = x + 1; x = x + 1\nLOOP (x) { LOOP (x) { y = y + 1 } x = x + 1 }",                              // quadratic
+    "OUTPUT b\nn = n + 1; n = n + 1; n = n + 1; n = n + 1; n = n + 1; n = n + 1; n = n + 1\nb = b + 1\n" +      // Fibonacci by transfers
+      "WHILE (n != 0) { WHILE (a != 0) { h = h + 1; a = a - 1 } WHILE (b != 0) { a = a + 1; h = h + 1; b = b - 1 } WHILE (h != 0) { b = b + 1; h = h - 1 } n = n - 1 }",
+    "OUTPUT y\nx = x + 1; x = x + 1\nLOOP (x) { y = y - 1; y = y + 1; y = y + 1 }",                                // decrement at 0
+    "OUTPUT y\nx = x + 1; x = x + 1; x = x + 1\nLOOP (x) { y = 0; y = y + 1; y = y - 1; y = y + 1 }",             // reset
+    "OUTPUT x\nx = x + 1; x = x + 1; x = x + 1\nWHILE (x != 0) { x = x - 1; x = x - 1; y = y + 1 }",            // not by 1: step by step
+    "OUTPUT y\nx = x + 1; x = x + 1\nLOOP (x) { LOOP (x) { LOOP (x) { x = x + 1 } } }\nLOOP (x) { y = y + 1; y = y + 1 }",
+  ];
+  for (const code of cases) sameRun(code, wombatBoth(code, 1e8));
+});
+
+test("WOMBAT acceleration: fast where it should be, non-termination", () => {
+  const w = byId("wombat");
+  const big = w.parse("OUTPUT y\nx = x + 1; x = x + 1; x = x + 1; x = x + 1; x = x + 1; x = x + 1; x = x + 1; x = x + 1\n" +
+                      "LOOP (x) { LOOP (x) { x = x + 1 } }\nLOOP (x) { LOOP (x) { LOOP (x) { LOOP (x) { LOOP (x) { y = y + 1 } } } } }");
+  const ctx = { steps: 0, trace: null };
+  assert(w.run(big, [], ctx) === 2048n ** 5n, "x = 8·2^8 = 2048, y = x^5"); // about 3.6·10^16 steps
+  assert(ctx.steps > 10n ** 16n, "steps counted exactly: " + ctx.steps);
+  const forever = w.parse("x = x + 1\nWHILE (x != 0) { x = x + 1 }");
+  try { w.run(forever, [], { steps: 0, trace: null }); }
+  catch (e) { assert(/does not terminate/.test(e.message) && e.line === 2, e.message); return; }
+  throw new Error("non-termination not detected");
+});
+
+test("WOMBAT acceleration: random programs agree with step by step", () => {
+  let seed = 12345; // deterministic pseudo-random numbers (mulberry32)
+  const rnd = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const pick = a => a[Math.floor(rnd() * a.length)];
+  const vars = ["a", "b", "c"];
+  const block = depth => Array.from({ length: 1 + Math.floor(rnd() * 4) }, () => stmt(depth)).join("; ");
+  function stmt(depth) {
+    const r = rnd(), x = pick(vars);
+    if (depth < 3 && r < 0.2) return `LOOP (${x}) { ${block(depth + 1)} }`;
+    if (depth < 3 && r < 0.35) return `WHILE (${x} != 0) { ${block(depth + 1)} }`;
+    if (r < 0.45) return `${x} = 0`;
+    if (r < 0.65) return `${x} = ${x} - 1`;
+    return `${x} = ${x} + 1`;
+  }
+  let terminated = 0, detected = 0;
+  for (let i = 0; i < 2000; i++) {
+    const code = "OUTPUT a\n" + block(0);
+    const r = wombatBoth(code, 20000);
+    if (r.plain !== null) { terminated++; sameRun(code, r); continue; }
+    // step by step did not finish within 20000 steps
+    if (r.error && /does not terminate/.test(r.error.message)) {
+      detected++;
+      const longer = wombatBoth(code, 100000);
+      assert(longer.plain === null, `${code}\n  reported as non-terminating, but terminates`);
+    } else if (!r.error) {
+      assert(BigInt(r.ctx.steps) > 20000n, `${code}\n  finished after ${r.ctx.steps} steps, step by step not`);
+      if (BigInt(r.ctx.steps) <= 2000000n) sameRun(code, wombatBoth(code, 2000000));
+    }
+  }
+  assert(terminated > 1000 && detected > 25, `too few interesting cases: ${terminated} terminated, ${detected} detected`);
+});
 
 // A few targeted tests.
 test("LOOP reads the counter only once", () =>
@@ -144,7 +317,7 @@ test("step limit stops infinite loops", () => {
 });
 test("WHILE and WHILE + LOOP: Fibonacci", () => {
   for (const id of ["while", "whileloop"]) {
-    const ex = byId(id).examples.find(e => e.name === "Fibonacci");
+    const ex = byId(id).examples.find(e => exampleName(e) === "Fibonacci");
     const fib = [0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55];
     fib.forEach((v, n) => assert(run(id, ex.code, [n]) === BigInt(v), `${id}: fib(${n})`));
   }
@@ -158,7 +331,7 @@ test("WHILE + LOOP: procedures with DEF", () => {
 test("WHILE has no DEF", () =>
   assert(/WHILE \+ LOOP/.test(parseError("while", "DEF f(a) { RETURN a }").message), "hint"));
 test("WHILE: Ackermann", () => {
-  const ex = byId("while").examples.find(e => e.name === "Ackermann");
+  const ex = byId("while").examples.find(e => exampleName(e) === "Ackermann");
   const A = (m, n) => m === 0 ? n + 1 : n === 0 ? A(m - 1, 1) : A(m - 1, A(m, n - 1));
   for (const [m, n] of [[0, 0], [0, 3], [1, 0], [1, 2], [2, 0], [2, 1], [2, 2], [3, 0]])
     assert(run("while", ex.code, [m, n], 1e7) === BigInt(A(m, n)), `A(${m}, ${n})`);
@@ -210,7 +383,7 @@ test("PR: zero[n] and succ", () =>
 test("PR: numbers are not functions", () => parseError("primrec", "f = COMP(succ, 0)"));
 test("PR: built-in names cannot be redefined", () => parseError("primrec", "succ = pi[1,1]"));
 test("PRIMFUN: Factorial", () => {
-  const ex = byId("primfun").examples.find(e => e.name === "Factorial");
+  const ex = byId("primfun").examples.find(e => exampleName(e) === "Factorial");
   [1, 1, 2, 6, 24, 120].forEach((v, n) => assert(run("primfun", ex.code, [n]) === BigInt(v), `fac(${n})`));
 });
 test("PRIMFUN: definitions without recursion, numbers, nested calls", () => {
@@ -242,7 +415,7 @@ test("MUREC: mu finds the least y", () => {
   assert(run("murec", code, [5]) === 5n && run("murec", code, [0]) === 0n, "wrong result");
 });
 test("MUREC: Collatz", () => {
-  const ex = byId("murec").examples.find(e => e.name === "Collatz");
+  const ex = byId("murec").examples.find(e => exampleName(e) === "Collatz");
   const steps = n => { let k = 0; while (n > 1) { n = n % 2 ? 3 * n + 1 : n / 2; k++; } return k; };
   for (const n of [1, 2, 3, 4, 5, 6, 12]) assert(run("murec", ex.code, [n], 1e7) === BigInt(steps(n)), `steps(${n})`);
 });
@@ -382,6 +555,8 @@ test("permalink: LANGUAGE line round trip", () => {
 test("permalink: id from save-perma.php", () => {
   const html = `<p>\nPermalink:\n<a href="https://example.org/service/?ex=1700000000-1234567890">https://example.org/service/?ex=1700000000-1234567890</a></p>`;
   assert(permalinkIdFrom(html) === "1700000000-1234567890", "wrong id");
+  const now = `<p>Permalink: <a href="https://example.org/workbench/#ex=1700000000-42">…</a></p>`;
+  assert(permalinkIdFrom(now) === "1700000000-42", "wrong id (#ex=)");
 });
 
 // The user's programs (programs.js).

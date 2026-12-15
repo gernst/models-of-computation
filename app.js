@@ -26,6 +26,15 @@ function selectLanguage(id) {
   save("language", lang.id);
   $("help").textContent = lang.name + "\n\n" + lang.help;
   $("integersLabel").hidden = !lang.integersOption;
+  // what the language does without (see lang-wombat.js)
+  $("inputsLabel").hidden = !!lang.noInputs;
+  $("verification").hidden = !!lang.noVerification;
+  $("size").hidden = !lang.size;
+  $("traceLabel").hidden = !!lang.noTrace;
+  $("maxStepsLabel").hidden = !!lang.timeLimit;
+  $("timeLimit").hidden = !lang.timeLimit;
+  $("timeLimit").textContent = lang.timeLimit ? `Time limit: ${lang.timeLimit / 1000} s` : "";
+  $("shareNameLabel").hidden = !(lang.shareName && permalinksOn);
   programs = loadPrograms(lang);
   const last = load("open:" + lang.id) ?? ""; // "e<index>" or "p<id>", see rememberOpen
   const p = programs.find(p => "p" + p.id === last);
@@ -51,6 +60,15 @@ function setEditor(code, inputs) {
   $("inputs").value = inputs ?? "";
   editor.scrollTop = 0;
   updateGutter();
+  updateSize();
+}
+
+/** For languages with a size (WOMBAT): the size of the program in the editor. */
+function updateSize() {
+  if (!lang.size) return;
+  let size = "?";
+  try { size = lang.size(lang.parse(splitDirectives(editor.value).code)); } catch { /* not a program (yet) */ }
+  $("size").textContent = `Size: ${size}`;
 }
 
 function showExample(i) {
@@ -60,7 +78,8 @@ function showExample(i) {
   setEditor(ex.code, ex.inputs);
   setIntegers(false);
   updateMenu();
-  setPermalink(null);
+  $("copyLink").hidden = true;
+  setLink(exampleLink(lang, ex));
 }
 
 function showProgram(p) {
@@ -101,7 +120,7 @@ function updateMenu() {
   menu.replaceChildren();
   const examples = document.createElement("optgroup");
   examples.label = "Examples";
-  lang.examples.forEach((ex, i) => option(examples, "e" + i, ex.name));
+  lang.examples.forEach((ex, i) => option(examples, "e" + i, exampleName(ex)));
   menu.append(examples);
   if (programs.length) {
     const own = document.createElement("optgroup");
@@ -150,6 +169,11 @@ function onMenuChange(value) {
   const prev = currentProgram();
   if (value[0] === "e") showExample(Number(value.slice(1)));
   else showProgram(programs.find(p => "p" + p.id === value));
+  keptNotice(prev);
+}
+
+/** After switching away from the user's program `prev` (or null): say where it is kept. */
+function keptNotice(prev) {
   if (prev && prev.id !== current && prev.code.trim() !== "")
     notice(`Your previous program (${programLabel(prev)}) is kept under "Your programs" in the Example menu.`,
            "Open it again", () => { showProgram(prev); show("", ""); });
@@ -162,10 +186,7 @@ function newProgram() {
   store();
   showProgram(programs.find(p => p.id === id));
   editor.focus();
-  if (prev && prev.code.trim() !== "")
-    notice(`Your previous program (${programLabel(prev)}) is kept under "Your programs" in the Example menu.`,
-           "Open it again", () => { showProgram(prev); show("", ""); });
-  else show("", "");
+  keptNotice(prev);
 }
 
 function duplicateProgram() {
@@ -275,22 +296,34 @@ function warningsText(program) {
 }
 
 function run() {
-  const ctx = { steps: 0, maxSteps: Number($("maxSteps").value) || 1000000, trace: $("trace").checked ? [] : null, integers: integersOn() };
+  if (!lang.timeLimit) return runNow();
+  // A run may take up to the time limit and blocks the page meanwhile: say so first, then run
+  // once the message is on the screen.
+  if ($("run").disabled) return;
+  $("run").disabled = true;
+  show(`Running … (at most ${lang.timeLimit / 1000} s)`, "");
+  requestAnimationFrame(() => setTimeout(() => {
+    try { runNow(); } finally { $("run").disabled = false; }
+  }));
+}
+
+function runNow() {
+  const ctx = { steps: 0, maxSteps: Number($("maxSteps").value) || 1000000, trace: $("trace").checked && !lang.noTrace ? [] : null, integers: integersOn() };
   const traceText = () => !ctx.trace ? "" :
     "\n\nTrace:\n" + ctx.trace.map(t => `line ${String(t.line).padStart(3)}:  ${t.text}`).join("\n") +
     (ctx.trace.length >= MAX_TRACE ? `\n… (only the first ${MAX_TRACE} entries are shown)` : "");
   // all variables, one per line (only for languages that set ctx.vars)
   const varsText = () => !ctx.vars ? "" :
-    "\n\nVariables:\n" + [...ctx.vars].map(([x, v]) => `  ${x} = ${v}`).join("\n");
+    "\n\nVariables:\n" + [...ctx.vars].map(([x, v]) => `  ${x} = ${formatNumber(v)}`).join("\n");
   let program = null;
   try {
     program = lang.parse(splitDirectives(editor.value).code);
-    const inputs = parseInputs($("inputs").value);
+    const inputs = lang.noInputs ? [] : parseInputs($("inputs").value);
     const t0 = performance.now();
     const result = lang.run(program, inputs, ctx);
     const ms = (performance.now() - t0).toFixed(1);
     const { output: name } = signatureOf(lang, program);
-    show(warningsText(program) + `Result: ${name} = ${result}\nSteps: ${ctx.steps}   (${ms} ms)` + varsText() + traceText(), "ok");
+    show(warningsText(program) + `Result: ${name} = ${formatNumber(result)}\nSteps: ${formatNumber(ctx.steps)}   (${ms} ms)` + varsText() + traceText(), "ok");
   } catch (e) {
     showError(e);
     output.textContent = warningsText(program) + output.textContent + varsText() + traceText();
@@ -311,7 +344,7 @@ function check() {
     const args = r.inputs.map((v, i) => `${r.names[i]} = ${v}`).join(", ") || "no inputs";
     if (r.message) show(warnings + `✗ Counterexample: ${args}: ${r.message}`, "bad");
     else {
-      show(warnings + `✗ Counterexample: ${args}  →  ${r.output} = ${r.result}\nENSURES in line ${r.line} is false.`, "bad");
+      show(warnings + `✗ Counterexample: ${args}  →  ${r.output} = ${formatNumber(r.result)}\nENSURES in line ${r.line} is false.`, "bad");
       selectLine(r.line);
     }
   } catch (e) {
@@ -327,12 +360,18 @@ function updateMinValue() {
 // ---------------------------------------------------------------- permalinks (see permalink.js)
 
 const permalinksOn = permalinksAvailable(location.protocol); // see permalink.js
-const permalinkUrl = id => location.href.split("#")[0] + "#ex=" + id;
+const pageUrl = () => location.href.split(/[?#]/)[0]; // the address of the page, without a link
+const permalinkUrl = id => pageUrl() + "#ex=" + id;
 
 /** Show the link of the program in the address bar, or remove it (id = null). */
 function setPermalink(id) {
   $("copyLink").hidden = !(id && permalinksOn);
-  const url = id ? permalinkUrl(id) : location.href.split("#")[0];
+  setLink(id ? "ex=" + id : "");
+}
+
+/** Put a link  #<params>  (see parseLink in permalink.js) into the address bar, without opening it again. */
+function setLink(params) {
+  const url = pageUrl() + (params ? "#" + params : "");
   if (url !== location.href) history.replaceState(null, "", url);
 }
 
@@ -365,20 +404,46 @@ async function share() {
   }
 }
 
-/** Open the program of a link  …#ex=<id>  and keep it under "Your programs". */
-async function loadShared() {
-  const m = /^#ex=([A-Za-z0-9_-]+)$/.exec(location.hash);
-  if (!m || !permalinksOn) return;
+/**
+ * Open what a link asks for (see parseLink in permalink.js): a language, an example, or a shared
+ * program. `params` is the part of the address from # (or from ?, which is accepted, too).
+ */
+function openLink(params) {
+  const link = parseLink(params, LANGUAGES);
+  if (!link) return;
+  // the user's program is only replaced in the same language (the other one stays open in its language)
+  const prev = !link.lang || link.lang === lang ? currentProgram() : null;
+  if (link.lang && link.lang !== lang) selectLanguage(link.lang.id);
+  if (link.example !== undefined) showExample(link.example);
+  if (link.permalink !== undefined) {
+    if (permalinksOn) return loadShared(link.permalink, link.lang);
+    link.error = `there is no example '${link.permalink}'` + (link.lang ? ` in ${link.lang.name}` : "");
+  }
+  if (link.example === undefined) showCurrentLink(); // a language only, or nothing found
+  if (link.error) {
+    show(`Could not open the link: ${link.error}.`, "bad");
+  } else keptNotice(prev);
+}
+
+/** Put the link of what is in the editor into the address bar again (after a link that did not work). */
+function showCurrentLink() {
+  const p = currentProgram();
+  if (p) setPermalink(p.permalink ?? null);
+  else setLink(exampleLink(lang, lang.examples[Number($("example").value.slice(1))]));
+}
+
+/** Open the shared program with this id and keep it under "Your programs". */
+async function loadShared(id, exampleLang) {
   try {
-    const { language, code, saved } = await loadPermalink(m[1]);
+    const { language, code, saved } = await loadPermalink(id);
     const l = LANGUAGES.find(l => l.name.toUpperCase() === language.toUpperCase());
     if (!l) throw new Error(`unknown language '${language}'`);
     if (l !== lang) selectLanguage(l.id);
     // shared before the semantics changed: run it with the earlier semantics (see integersBefore)
     const old = !!l.integersOption && saved !== null && saved < l.integersBefore;
-    const id = addProgram(programs, code, "", m[1], old);
+    const pid = addProgram(programs, code, "", id, old);
     store();
-    const p = programs.find(p => p.id === id);
+    const p = programs.find(p => p.id === pid);
     showProgram(p);
     const when = saved === null ? "" : ` (shared ${new Date(saved).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })})`;
     const note = !l.integersOption ? "" : p.integers
@@ -386,7 +451,11 @@ async function loadShared() {
       : saved === null ? "\nThe server does not say when it was shared: for a program from before 16 Nov, switch on Integers." : "";
     show(`Shared program loaded${when}.${note}`, "ok");
   } catch (e) {
-    show("Could not load the shared program: " + e.message, "bad");
+    showCurrentLink();
+    if (/no shared program/.test(e.message)) // see fetchText in permalink.js
+      show(`Could not open the link: there is no example or shared program '${id}'` +
+           (exampleLang ? ` (no example of this name in ${exampleLang.name})` : "") + ".", "bad");
+    else show("Could not load the shared program: " + e.message, "bad");
   }
 }
 
@@ -405,19 +474,24 @@ $("run").addEventListener("click", run);
 $("check").addEventListener("click", check);
 $("share").hidden = !permalinksOn;
 $("share").addEventListener("click", share);
-window.addEventListener("hashchange", loadShared);
+window.addEventListener("hashchange", () => openLink(location.hash));
 $("inputs").addEventListener("input", edited);
 // Enter in the inputs field runs the program (Ctrl+Enter is handled for the whole page below)
 $("inputs").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); run(); }
 });
-editor.addEventListener("input", () => { updateGutter(); edited(); });
+editor.addEventListener("input", () => { updateGutter(); updateSize(); edited(); });
+// The name for sharing (WOMBAT) is kept in the browser, for all programs. Where it is stored on
+// the server is not decided yet, so it is not sent.
+$("shareName").value = load("shareName") ?? "";
+$("shareName").addEventListener("input", () => save("shareName", $("shareName").value));
 editor.addEventListener("scroll", syncScroll);
 editor.addEventListener("keydown", e => {
   if (e.key === "Tab" && !e.shiftKey) { // insert two spaces instead of leaving the editor
     e.preventDefault();
     editor.setRangeText("  ", editor.selectionStart, editor.selectionEnd, "end");
     updateGutter();
+    updateSize();
     edited();
   }
 });
@@ -425,6 +499,8 @@ document.addEventListener("keydown", e => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); }
 });
 
-const startHash = location.hash; // selectLanguage below resets the address bar
+// The link the page was opened with: #lang=…&ex=…, or ?lang=…&ex=… (selectLanguage below resets the
+// address bar, so it is kept and put back, always as #…, while it is opened).
+const startLink = [location.search, location.hash].find(s => parseLink(s, LANGUAGES)) ?? "";
 selectLanguage(load("language"));
-if (startHash) { history.replaceState(null, "", location.href.split("#")[0] + startHash); loadShared(); }
+if (startLink) { setLink(startLink.slice(1)); openLink(startLink); }

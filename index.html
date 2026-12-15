@@ -10,7 +10,7 @@
 <main>
   <header>
     <h1>Computability Workbench</h1>
-    <p>LOOP · WHILE · WHILE + LOOP · PRIMREC · PRIMFUN · MUREC</p>
+    <p>LOOP · WHILE · WHILE + LOOP · WOMBAT · PRIMREC · PRIMFUN · MUREC</p>
     <span class="version" title="Version of this tool">version 2.3</span>
   </header>
   <p class="intro">
@@ -39,13 +39,16 @@
   </div>
 
   <div class="row">
-    <label>Inputs <input id="inputs" placeholder="e.g. 3, 4"></label>
+    <label id="inputsLabel">Inputs <input id="inputs" placeholder="e.g. 3, 4"></label>
     <button id="run" class="primary" title="Ctrl+Enter">Run</button>
+    <span id="size" title="Number of statements (a loop counts 1, plus its body)" hidden></span>
+    <label id="shareNameLabel" title="Your name or a pseudonym, for sharing (optional; not sent yet)" hidden>Name <input id="shareName" placeholder="optional" maxlength="40"></label>
     <button id="share" title="Store the program on the permalink server and get a link to it" hidden>Share</button>
     <button id="copyLink" title="Copy the link to this shared program to the clipboard" hidden>Copy Permalink</button>
-    <label><input type="checkbox" id="trace"> Trace</label>
+    <label id="traceLabel"><input type="checkbox" id="trace"> Trace</label>
     <label id="integersLabel" title="Earlier semantics, until 16 Nov: the integers, x - 1 may become negative. On for programs shared before then." hidden><input type="checkbox" id="integers"> Integers (old)</label>
-    <label>Step limit <input id="maxSteps" type="number" value="1000000" min="1"></label>
+    <label id="maxStepsLabel">Step limit <input id="maxSteps" type="number" value="1000000" min="1"></label>
+    <span id="timeLimit" title="Every run stops after this time" hidden></span>
     <button id="delete" class="danger" title="Delete this program from your browser">Delete</button>
   </div>
 
@@ -57,7 +60,7 @@
     <pre id="help"></pre>
   </details>
 
-  <details>
+  <details id="verification">
     <summary>Verification</summary>
     <div class="row">
       <button id="check">Check ENSURES</button>
@@ -82,6 +85,7 @@ conditions such as comparisons, and a whole REQUIRES/ENSURES line must be a cond
 <script src="common.js"></script>
 <script src="lang-loop.js"></script>
 <script src="lang-while.js"></script>
+<script src="lang-wombat.js"></script>
 <script src="lang-primrec.js"></script>
 <script src="lang-primfun.js"></script>
 <script src="programs.js"></script>

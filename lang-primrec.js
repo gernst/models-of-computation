@@ -173,7 +173,7 @@ LANGUAGES.push({
   }),
   examples: [
     {
-      name: "Addition", inputs: "3, 4", code:
+      inputs: "3, 4", code:
 `PROGRAM Addition
 
 // add(x, 0)   = x
@@ -182,7 +182,7 @@ LANGUAGES.push({
 add = REC(pi[1,1], COMP(succ, pi[3,3]))
 ` },
     {
-      name: "Predecessor", inputs: "5", code:
+      inputs: "5", code:
 `PROGRAM Predecessor
 
 // pred(0)   = 0
@@ -206,7 +206,7 @@ LANGUAGES.push({
   }),
   examples: [
     {
-      name: "Count up", inputs: "5", code:
+      inputs: "5", code:
 `PROGRAM CountUp
 
 // mu tries y = 0, 1, 2, … until f(x, y) = 0.
@@ -218,7 +218,7 @@ sub   = REC(pi[1,1], COMP(pred, pi[3,3]))  // sub(x, y) = x - y (at least 0)
 count = mu(sub)
 ` },
     {
-      name: "Square root", inputs: "10", code:
+      inputs: "10", code:
 `PROGRAM SquareRoot
 
 // sqrt(x) = the least y with (y+1) * (y+1) > x,
@@ -233,7 +233,7 @@ f      = COMP(sub, COMP(succ, pi[2,1]), COMP(square, pi[2,2]))
 sqrt   = mu(f)
 ` },
     {
-      name: "Collatz", inputs: "6", code:
+      inputs: "6", code:
 `PROGRAM Collatz
 
 // steps(n) = how many steps of  n -> n/2 (n even), 3n+1 (n odd)  lead to 1.
@@ -253,7 +253,7 @@ f       = COMP(pred, iter)                             // 0 once iter(n, y) <= 1
 steps   = mu(f)
 ` },
     {
-      name: "Undefined", inputs: "3", code:
+      inputs: "3", code:
 `PROGRAM Undefined
 
 // mu searches forever if there is no y with f(x, y) = 0:

@@ -195,21 +195,21 @@ and the result like the function itself (e.g.  ENSURES add == x + y).`,
   signature: primFunSignature,
   examples: [
     {
-      name: "Addition", inputs: "3, 4", code:
+      inputs: "3, 4", code:
 `PROGRAM Addition
 
 FUN add(x, 0)     = x
 FUN add(x, y + 1) = succ(add(x, y))
 ` },
     {
-      name: "Predecessor", inputs: "5", code:
+      inputs: "5", code:
 `PROGRAM Predecessor
 
 FUN pred(0)     = 0
 FUN pred(y + 1) = y
 ` },
     {
-      name: "Factorial", inputs: "5", code:
+      inputs: "5", code:
 `PROGRAM Factorial
 
 FUN add(x, 0)     = x

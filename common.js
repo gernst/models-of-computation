@@ -13,17 +13,32 @@ class LangError extends Error {
   }
 }
 
-/** Thrown when a program runs longer than the step limit. */
+/** Thrown when a program runs longer than the step limit (or the time limit). */
 class StepLimitError extends LangError {}
 
 // ---------------------------------------------------------------- execution
 
 const MAX_TRACE = 5000;
 
-/** Count one computation step; abort when the step limit is exceeded. */
+/**
+ * Count one computation step; abort when the step limit is exceeded, or the time limit:
+ * ctx.deadline (Date.now() value, optional), checked every 65536 steps so that it costs nothing.
+ */
 function tick(ctx) {
   if (++ctx.steps > ctx.maxSteps)
     throw new StepLimitError(`no result after ${ctx.maxSteps} steps (step limit reached)`);
+  if (ctx.deadline !== undefined && ctx.steps % 65536 === 0 && Date.now() > ctx.deadline)
+    throw new StepLimitError(`no result after ${ctx.timeLimit / 1000} s (time limit reached; ${ctx.steps} steps)`);
+}
+
+/**
+ * A number for the output: in full up to 30 digits, else shortened, e.g. "1.006928E8120 (8121 digits)"
+ * (the first 7 digits, cut off, not rounded).
+ */
+function formatNumber(n) {
+  const s = String(n), neg = s.startsWith("-"), d = neg ? s.slice(1) : s;
+  if (d.length <= 30) return s;
+  return `${neg ? "-" : ""}${d[0]}.${d.slice(1, 7)}E${d.length - 1} (${d.length} digits)`;
 }
 
 /** Add a line to the trace (only if tracing is on). `makeText` is a function so it costs nothing otherwise. */
@@ -361,6 +376,9 @@ function programName(src) {
   }
   return null;
 }
+
+/** The name of an example: the one declared in its PROGRAM line (every example has one, see test.js). */
+const exampleName = ex => programName(ex.code);
 
 /**
  * Remove the PROGRAM, ENSURES and REQUIRES lines from the source (keeping line numbers intact).

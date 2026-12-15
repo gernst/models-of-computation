@@ -138,7 +138,7 @@ Comments: // until the end of the line.`,
   signature: program => ({ inputs: program.inputs, output: program.output }),
   examples: [
     {
-      name: "Addition", inputs: "3, 4", code:
+      inputs: "3, 4", code:
 `PROGRAM Addition    // optional: the name of the program
 INPUT x, y
 OUTPUT z
@@ -152,7 +152,7 @@ LOOP (y) {
 }
 ` },
     {
-      name: "Predecessor", inputs: "5", code:
+      inputs: "5", code:
 `PROGRAM Predecessor
 INPUT n
 OUTPUT pred
@@ -169,7 +169,7 @@ LOOP (n) {
 }
 ` },
     {
-      name: "Subtraction", inputs: "5, 2", code:
+      inputs: "5, 2", code:
 `PROGRAM Subtraction
 INPUT x, y
 OUTPUT d
