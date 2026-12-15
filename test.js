@@ -4,7 +4,7 @@
 const fs = require("fs"), path = require("path"), vm = require("vm");
 
 const html = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
-const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]).filter(f => f !== "app.js");
+const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]).filter(f => f !== "app.js" && f !== "leaderboard.js"); // the page only
 if (!scripts.includes("transfer.js")) scripts.push("transfer.js"); // export/import: tested even while disabled
 const storage = new Map(); // stands in for the browser's localStorage
 const localStorage = { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, String(v)) };
@@ -147,9 +147,17 @@ test("WOMBAT: size, natural numbers, no inputs, no procedures, all variables sta
   assert(w.parse("LOOP (y) { x = x + 1 }").warnings.length === 0, "unassigned variables are 0, no warning");
   assert(run("wombat", "OUTPUT x\nx = x - 1", []) === 0n, "natural numbers: 0 - 1 = 0");
   assert(run("wombat", "OUTPUT x\nx = x - 1; x = x + 1", []) === 1n, "0 - 1 + 1 = 1");
-  assert(/no inputs/.test(parseError("wombat", "INPUT n\nx0 = 0").message), "INPUT");
-  assert(/procedures/.test(parseError("wombat", "DEF f(a) { RETURN a }").message), "DEF");
+  // INPUT, DEF, FUN, RETURN, REQUIRES, ENSURES are not part of WOMBAT: names like any other
+  assert(/expected '=' after 'INPUT'/.test(parseError("wombat", "INPUT n\nx0 = 0").message), "INPUT n");
+  assert(/expected '=' after 'DEF'/.test(parseError("wombat", "DEF f(a) { RETURN a }").message), "DEF");
+  assert(/expected '=' after 'ENSURES'/.test(parseError("wombat", "x0 = x0 + 1\nENSURES x0 = 1").message), "ENSURES");
+  assert(run("wombat", "OUTPUT INPUT\nINPUT = INPUT + 1; DEF = DEF + 1; FUN = 0; RETURN = RETURN + 1", []) === 1n, "names");
   assert(/only/.test(parseError("wombat", "x = f(y)").message), "call");
+  // and so are the operators of contracts and other languages
+  assert(/unexpected character '≠'/.test(parseError("wombat", "x = x + 1\nWHILE (x ≠ 0) { x = x - 1 }").message), "≠");
+  for (const op of ["==>", "==", "<=", "*", "&&", "[", ","])
+    assert(/unexpected character|expected|only/.test(parseError("wombat", `x0 = x0 ${op} 1`).message), op);
+  assert(/unexpected character '\*'/.test(parseError("wombat", "x0 = x0 * 1").message), "*");
   assert(byId("whileloop").parse("DEF f(a) { RETURN a }\nx = f(y)") !== null, "WHILE + LOOP keeps its procedures");
 });
 
@@ -258,6 +266,94 @@ test("WOMBAT estimate: beyond the exact limit", () => {
   // 2 → 2048 → (x ↦ x·2^x) 2048 times: a tower of about 2049 levels
   assert(/^10\^10\^…\^10\^1\.992E619 \(2047 times 10\^\)$/.test(estimate(tower(2, 4)).get("x").text), estimate(tower(2, 4)).get("x").text);
   assert(estimate(tower(3, 4)).failed === "too large even for an estimate", JSON.stringify(estimate(tower(3, 4))));
+});
+
+test("WOMBAT leaderboard: division, tables, ranking", () => {
+  const w = byId("wombat");
+  const { wombatDivision, wombatScore, compareScores, scoreText, wombatNormalized, WOMBAT_TABLES } =
+    vm.runInContext("({ wombatDivision, wombatScore, compareScores, scoreText, wombatNormalized, WOMBAT_TABLES })", ctx);
+  assert(wombatDivision(w.parse("x = x + 1; WHILE (x != 0) { x = x - 1 }")) === "WHILE", "WHILE");
+  assert(wombatDivision(w.parse("x = x + 1; WHILE (x != 0) { LOOP (x) { y = y + 1 } x = x - 1 }")) === "LOOP", "nested LOOP");
+  const tables = (division, size) => WOMBAT_TABLES.filter(t => t.division === division && t.test(size)).map(t => t.id).join(",");
+  assert(tables("WHILE", 10) === "while10,while20" && tables("WHILE", 11) === "while20" && tables("WHILE", 21) === "", "WHILE tables");
+  assert(tables("LOOP", 6) === "loop6" && tables("LOOP", 7) === "loopMore", "LOOP tables");
+  const exact = wombatScore(w.examples[0].code), big = wombatScore(tower(3, 3)), higher = wombatScore(tower(2, 4)), beyond = wombatScore(tower(3, 4));
+  assert(exact.value === 4n && !exact.approximate && exact.size === 6 && exact.division === "WHILE", JSON.stringify(scoreText(exact)));
+  assert(big.approximate && scoreText(big) === "≈ 6.895E121210694", scoreText(big));
+  assert(beyond.beyond && scoreText(beyond) === "too large even for an estimate", "beyond");
+  const order = [exact, big, higher, beyond].sort(compareScores).map(scoreText);
+  assert(order[0] === scoreText(beyond) && order[1] === scoreText(higher) && order[3] === "4", order.join(" | "));
+  assert(wombatScore("x = x + 1\nWHILE (x != 0) { x = x + 1 }").error, "non-terminating: no score");
+  assert(wombatNormalized("PROGRAM A\n// c\nx = x + 1 // d\n") === wombatNormalized("PROGRAM B\nx=x+1"), "duplicates");
+});
+
+test("wombat.php agrees with lang-wombat.js (if php is installed)", () => {
+  const { execFileSync } = require("child_process"), os = require("os");
+  try { execFileSync("php", ["-v"], { stdio: "ignore" }); } catch { console.log("      (php not found: skipped)"); return; }
+  const { wombatScore, lnOf, lnCmp } = vm.runInContext("({ wombatScore, lnOf, lnCmp })", ctx);
+  let seed = 4711;
+  const rnd = () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  const pick = a => a[Math.floor(rnd() * a.length)];
+  const block = depth => Array.from({ length: 1 + Math.floor(rnd() * 4) }, () => stmt(depth)).join("; ");
+  function stmt(depth) {
+    const r = rnd(), x = pick(["a", "b", "c"]);
+    if (depth < 3 && r < 0.25) return `LOOP (${x}) { ${block(depth + 1)} }`;
+    if (depth < 3 && r < 0.4) return `WHILE (${x} != 0) { ${block(depth + 1)} }`;
+    if (r < 0.48) return `${x} = 0`;
+    if (r < 0.62) return `${x} = ${x} - 1`;
+    return `${x} = ${x} + 1`;
+  }
+  const programs = [tower(2, 3), tower(3, 3), tower(4, 3), tower(2, 4), tower(3, 4), tower(12, 2), WOMBAT_SLOW,
+    "PROGRAM P\n// comment\nOUTPUT x\nx := x + 1; x = x + 1\nwhile (x <> 0) { x = x - 1; y = y + 1 }",
+    "x = x + 1\nWHILE (x != 0) { x = x + 1 }", "INPUT n\nx0 = 0", "x0 = x0 + 1\nENSURES x0 == 1", "x = 2", "x = y + 1", "LOOP (x) {",
+    "OUTPUT INPUT\nINPUT = INPUT + 1; DEF = DEF + 1; FUN = 0; RETURN = RETURN + 1", "DEF f(a) { RETURN a }", "x0 = x0 * 1",
+    "x0 = x0 + 1\nWHILE (x0 == 0) { }", "x0 = x0 + 1\nWHILE (x0 ≠ 0) { x0 = x0 - 1 }", "x0 = x0 + 1 // a comment with ==> and *", "x0 = x0 + 01; x0 = x0 + 1",
+    ...Array.from({ length: 150 }, () => "OUTPUT a\n" + block(0))];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wombat-php-"));
+  const files = programs.map((code, i) => { const f = path.join(dir, `${i}.wombat`); fs.writeFileSync(f, code); return f; });
+  // wombat.php is a library: score each file, and check that the score survives its database key
+  const php = `require $argv[1];
+    foreach (array_slice($argv, 3) as $f) {
+      $s = wombatScore(file_get_contents($f), (float)$argv[2]);
+      if (isset($s["error"])) { echo json_encode(["error" => $s["error"]]), "\\n"; continue; }
+      $back = scoreFromKey(scoreKey($s));
+      echo json_encode(["size" => $s["size"], "division" => $s["division"], "result" => scoreText($s),
+        "approximate" => !empty($s["approximate"]), "beyond" => !empty($s["beyond"]),
+        "value" => isset($s["value"]) ? (is_int($s["value"]) ? (string)$s["value"] : $s["value"]) : null,
+        "key" => scoreKey($s), "keyOk" => compareScores($s, $back) === 0], JSON_UNESCAPED_UNICODE), "\\n";
+    }`;
+  const out = execFileSync("php", ["-r", php, "--", path.join(__dirname, "wombat.php"), "0.1", ...files], { encoding: "utf8", maxBuffer: 1 << 26 })
+    .trim().split("\n").map(line => JSON.parse(line));
+  fs.rmSync(dir, { recursive: true });
+  let compared = 0, estimated = 0;
+  programs.forEach((code, i) => {
+    const js = wombatScore(code, 100), php = out[i];
+    const timeout = e => /time|no result/.test(e ?? "");
+    if (timeout(js.error) || timeout(php.error)) return;                      // too slow on one side: not comparable
+    if (js.error || php.error) {
+      assert(!!js.error === !!php.error, `${code}\n  lang-wombat.js: ${js.error ?? "ok"}, wombat.php: ${php.error ?? "ok"}`);
+      return;
+    }
+    assert(js.size === php.size && js.division === php.division, `${code}\n  size/division differ`);
+    assert(php.keyOk, `${code}\n  key ${php.key} does not give the same score`);
+    if (js.beyond || php.beyond) {
+      assert(js.beyond && php.beyond, `${code}\n  beyond: ${!!js.beyond} vs ${!!php.beyond}`);
+      return;
+    }
+    const exactJs = !js.approximate && typeof js.value === "bigint";
+    if (exactJs && js.value < 2n ** 63n) {
+      assert(!php.approximate && php.value === String(js.value), `${code}\n  ${js.value} vs ${php.result}`);
+      compared++;
+      return;
+    }
+    // above 2^63, or estimated in both: the same magnitude
+    const a = lnOf(js.value), b = php.value;
+    const close = a.h === b.h && Math.abs(a.x - b.x) <= (exactJs ? 1e-6 : 1e-3) * Math.max(a.x, 1);
+    assert(close, `${code}\n  lang-wombat.js ${JSON.stringify(a)}, wombat.php ${JSON.stringify(b)}`);
+    estimated++;
+  });
+  assert(compared > 60 && estimated >= 3, `too few comparisons: ${compared} exact, ${estimated} estimated`);
 });
 
 test("WOMBAT acceleration: random programs agree with step by step", () => {

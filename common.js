@@ -57,7 +57,7 @@ const SYMBOLS = ["<==>", "==>", ":=", "!=", "==", "<=", ">=", "&&", "||", "<>", 
   "+", "-", "*", "/", "%", "^", "(", ")", "[", "]", "{", "}", ",", ";", "=", "<", ">", "!"];
 
 /** Split source text into tokens {type: "id" | "num" | "sym", value, line}. Comments: // to end of line. */
-function tokenize(src, line = 1) {
+function tokenize(src, line = 1, symbols = SYMBOLS) {
   const tokens = [];
   const ID = /[A-Za-z_][A-Za-z0-9_]*/y, NUM = /[0-9]+/y;
   let i = 0;
@@ -74,7 +74,7 @@ function tokenize(src, line = 1) {
     if ((m = ID.exec(src))) tokens.push({ type: "id", value: m[0], line });
     else if ((m = NUM.exec(src))) tokens.push({ type: "num", value: m[0], line });
     else {
-      const sym = SYMBOLS.find(s => src.startsWith(s, i));
+      const sym = symbols.find(s => src.startsWith(s, i));
       if (!sym) throw new LangError(`unexpected character '${c}'`, line);
       tokens.push({ type: "sym", value: sym, line });
       m = [sym];
@@ -88,8 +88,8 @@ function tokenize(src, line = 1) {
 
 /** A cursor over the token list with the usual helpers for recursive-descent parsing. */
 class Parser {
-  constructor(src, line = 1) {
-    this.tokens = tokenize(src, line);
+  constructor(src, line = 1, symbols = SYMBOLS) {
+    this.tokens = tokenize(src, line, symbols);
     this.pos = 0;
     this.firstLine = line;
   }
@@ -384,8 +384,9 @@ const exampleName = ex => programName(ex.code);
  * Remove the PROGRAM, ENSURES and REQUIRES lines from the source (keeping line numbers intact).
  * Returns { code, name, requires: [{expr, line}], ensures: [{expr, line}] }.
  * PROGRAM <name> is optional; only comments may come before it.
+ * contracts = false (languages without them, e.g. WOMBAT): REQUIRES and ENSURES lines stay in the code.
  */
-function splitDirectives(src) {
+function splitDirectives(src, contracts = true) {
   const directives = { name: null, requires: [], ensures: [] };
   let started = false; // a line other than comments has been seen
   const lines = src.split("\n").map((text, idx) => {
@@ -401,6 +402,7 @@ function splitDirectives(src) {
       return "";
     }
     if (text.trim() !== "" && !text.trim().startsWith("//")) started = true;
+    if (!contracts) return text;
     const m = /^\s*(ENSURES|REQUIRES)\b(.*)$/i.exec(text);
     if (!m) return text;
     directives[m[1].toLowerCase()].push({ expr: parseExpr(m[2], line), line });

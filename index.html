@@ -11,8 +11,9 @@
   <header>
     <h1>Computability Workbench</h1>
     <p>LOOP · WHILE · WHILE + LOOP · WOMBAT · PRIMREC · PRIMFUN · MUREC</p>
-    <span class="version" title="Version of this tool">version 2.3</span>
+    <span class="version" title="Version of this tool">version 2.4</span>
   </header>
+  <div id="workbench">
   <p class="intro">
     Write and run programs in the small models of computation from the lecture
     Theoretische Informatik: LOOP programs, WHILE programs and primitive recursive functions.
@@ -42,9 +43,10 @@
     <label id="inputsLabel">Inputs <input id="inputs" placeholder="e.g. 3, 4"></label>
     <button id="run" class="primary" title="Ctrl+Enter">Run</button>
     <span id="size" title="Number of statements (a loop counts 1, plus its body)" hidden></span>
-    <label id="shareNameLabel" title="Your name or a pseudonym, for sharing (optional; not sent yet)" hidden>Name <input id="shareName" placeholder="optional" maxlength="40"></label>
+    <label id="shareNameLabel" title="Your name or a pseudonym, shown on the leaderboard when you share (optional)" hidden>Name <input id="shareName" placeholder="optional" maxlength="100"></label>
     <button id="share" title="Store the program on the permalink server and get a link to it" hidden>Share</button>
     <button id="copyLink" title="Copy the link to this shared program to the clipboard" hidden>Copy Permalink</button>
+    <a id="langLink" hidden></a>
     <label id="traceLabel"><input type="checkbox" id="trace"> Trace</label>
     <label id="integersLabel" title="Earlier semantics, until 16 Nov: the integers, x - 1 may become negative. On for programs shared before then." hidden><input type="checkbox" id="integers"> Integers (old)</label>
     <label id="maxStepsLabel">Step limit <input id="maxSteps" type="number" value="1000000" min="1"></label>
@@ -79,6 +81,28 @@ Numbers and conditions are kept apart: IF, AND, OR, NOT, ==&gt; and &lt;==&gt; n
 conditions such as comparisons, and a whole REQUIRES/ENSURES line must be a condition.
 "Check" runs the program on all inputs up to the given maximum. This is testing, not a proof.</pre>
   </details>
+  </div>
+
+  <section id="leaderboard" hidden>
+    <p><a href="#lang=wombat">← Back to the editor</a></p>
+    <h2>Working Wombat Challenge – Leaderboard</h2>
+    <p class="board-intro">
+      Write a WOMBAT program without inputs that terminates with an output as large as possible,
+      with as few statements as possible. Every statement counts 1, a loop 1 plus its body.
+      Programs without LOOP compete in the WHILE division, all others in the LOOP division.
+      Share your program to enter it, with your name or a pseudonym (optional).
+      <a href="#lang=wombat">Write a program →</a>
+    </p>
+    <p id="boardStatus"></p>
+    <h3>WHILE division</h3>
+    <p class="board-intro">Programs without LOOP.</p>
+    <div class="boards" id="boardWHILE"></div>
+    <h3>LOOP division</h3>
+    <p class="board-intro">Programs with at least one LOOP. Results above about 10<sup>19</sup> are
+      estimated (≈) and ranked by the estimate.</p>
+    <div class="boards" id="boardLOOP"></div>
+  </section>
+
   <footer><a href="impressum.html">Impressum &amp; Datenschutz</a></footer>
 </main>
 
@@ -90,6 +114,7 @@ conditions such as comparisons, and a whole REQUIRES/ENSURES line must be a cond
 <script src="lang-primfun.js"></script>
 <script src="programs.js"></script>
 <script src="permalink.js"></script>
+<script src="leaderboard.js"></script>
 <script src="app.js"></script>
 <!-- Export and import of programs, disabled for now (students might pass files around).
      To enable it, load transfer.js here, after app.js. -->

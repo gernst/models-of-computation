@@ -33,6 +33,8 @@ function selectLanguage(id) {
   $("traceLabel").hidden = !!lang.noTrace;
   $("maxStepsLabel").hidden = !!lang.timeLimit;
   $("timeLimit").hidden = !lang.timeLimit;
+  $("langLink").hidden = !lang.link;
+  if (lang.link) Object.assign($("langLink"), { href: lang.link.href, textContent: lang.link.text, title: lang.link.title ?? "" });
   $("timeLimit").textContent = lang.timeLimit ? `Time limit: ${lang.timeLimit / 1000} s` : "";
   $("shareNameLabel").hidden = !(lang.shareName && permalinksOn);
   programs = loadPrograms(lang);
@@ -67,7 +69,7 @@ function setEditor(code, inputs) {
 function updateSize() {
   if (!lang.size) return;
   let size = "?";
-  try { size = lang.size(lang.parse(splitDirectives(editor.value).code)); } catch { /* not a program (yet) */ }
+  try { size = lang.size(lang.parse(splitDirectives(editor.value, !lang.noContracts).code)); } catch { /* not a program (yet) */ }
   $("size").textContent = `Size: ${size}`;
 }
 
@@ -319,7 +321,7 @@ function runNow() {
     `\n\n${header}:\n` + [...ctx.vars].map(([x, v]) => `  ${x} = ${formatNumber(v)}${approx(x)}`).join("\n");
   let program = null;
   try {
-    program = lang.parse(splitDirectives(editor.value).code);
+    program = lang.parse(splitDirectives(editor.value, !lang.noContracts).code);
     const inputs = lang.noInputs ? [] : parseInputs($("inputs").value);
     const t0 = performance.now();
     const result = lang.run(program, inputs, ctx);
@@ -404,7 +406,7 @@ async function share() {
   const l = lang, code = editor.value, inputs = $("inputs").value;
   show("Saving …", "");
   try {
-    const id = await savePermalink(l.name, code);
+    const id = await savePermalink(l.name, code, l.shareName ? $("shareName").value : "");
     if (lang === l && editor.value === code) { // still the same program in the editor
       if (p && p.code === code) p.permalink = id;
       else { current = addProgram(programs, code, inputs, id); rememberOpen("p" + current); }
@@ -495,8 +497,7 @@ $("inputs").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) { e.preventDefault(); run(); }
 });
 editor.addEventListener("input", () => { updateGutter(); updateSize(); edited(); });
-// The name for sharing (WOMBAT) is kept in the browser, for all programs. Where it is stored on
-// the server is not decided yet, so it is not sent.
+// The name for sharing (WOMBAT: shown on the leaderboard) is kept in the browser, for all programs.
 $("shareName").value = load("shareName") ?? "";
 $("shareName").addEventListener("input", () => save("shareName", $("shareName").value));
 editor.addEventListener("scroll", syncScroll);

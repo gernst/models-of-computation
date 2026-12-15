@@ -10,23 +10,22 @@ const MAX_DEPTH = 1000; // maximal nesting of function calls
 /**
  * Program ::= [INPUT var, …, var] [OUTPUT var] (Stmt | Fun)*   (withLoop: LOOP is a statement, too)
  * Options (used by WOMBAT, lang-wombat.js):
- *   noProcedures  FUN, DEF and calls are not allowed; the value is the language's name, for messages
- *   noInputs      no INPUT line: the program has no inputs
+ *   noProcedures  no procedures: FUN, DEF and RETURN are not part of the language, calls are not allowed
+ *   noInputs      no inputs: INPUT is not part of the language (only OUTPUT in the header)
  *   allZero       all variables start at 0, so there is no check that they have a value
+ *   symbols       the symbols of the language (default: all of SYMBOLS in common.js)
  */
 function parseWhile(code, withLoop = false, options = {}) {
-  const p = new Parser(code);
+  const p = new Parser(code, 1, options.symbols);
   p.withLoop = withLoop;
   p.noProcedures = options.noProcedures ?? null;
-  p.keywords = withLoop ? WHILE_LOOP_KEYWORDS : WHILE_KEYWORDS;
+  p.noInputs = !!options.noInputs;
+  p.keywords = (withLoop ? WHILE_LOOP_KEYWORDS : WHILE_KEYWORDS)
+    .filter(k => !(p.noInputs && k === "INPUT") && !(p.noProcedures && ["FUN", "DEF", "RETURN"].includes(k)));
   p.vars = new Set();  // variables of the part being parsed (main program or one function)
   p.funs = new Map();  // name -> function
   p.calls = [];        // all calls, checked at the end (functions may be used before their definition)
-  const header = parseHeader(p, whileVar);
-  if (options.noInputs) {
-    if (header.inputs) throw new LangError(`${options.noInputs} programs have no inputs (no INPUT line)`, header.inputLine);
-    header.inputs = [];
-  }
+  const header = p.noInputs ? parseOutput(p) : parseHeader(p, whileVar);
   const body = parseWhileBlock(p, true);
   if (!p.done()) p.error("'}' without matching '{'");
   for (const c of p.calls) {
@@ -44,6 +43,17 @@ function parseWhile(code, withLoop = false, options = {}) {
     if (!st.has(f.result)) warnUninitialized(warnings, f.result, f.returnLine);
   }
   return { ...header, vars: [...p.vars], body, funs: p.funs, warnings };
+}
+
+/** The header of a program without inputs: only  OUTPUT var  (optional). */
+function parseOutput(p) {
+  let output = null;
+  while (p.atKeyword("OUTPUT")) {
+    const kw = p.next();
+    if (output) throw new LangError("OUTPUT is declared twice", kw.line);
+    output = whileVar(p);
+  }
+  return { inputs: [], inputLine: 1, output: output ?? "x0" };
 }
 
 /** Warn about reading variables before they have a value (see InitState in common.js). */
@@ -167,13 +177,14 @@ function parseWhileStmt(p) {
     p.expect(")");
     return { type: "loop", x, body: parseBraces(p), line };
   }
-  if (p.atKeyword("INPUT") || p.atKeyword("OUTPUT")) p.error("INPUT and OUTPUT must come before the first statement");
-  if (p.noProcedures && (p.atKeyword("FUN") || p.atKeyword("DEF")))
-    p.error(`procedures (DEF) are not part of ${p.noProcedures} programs`);
-  if (p.atKeyword("FUN") || (p.withLoop && p.atKeyword("DEF")))
-    p.error("procedures can only be defined at the top level, not inside a block or procedure");
-  if (p.atKeyword("DEF")) p.error("DEF is not part of WHILE programs; use the language WHILE + LOOP");
-  if (p.atKeyword("RETURN")) p.error("RETURN is only allowed as the last statement of a procedure");
+  if ((!p.noInputs && p.atKeyword("INPUT")) || p.atKeyword("OUTPUT"))
+    p.error(p.noInputs ? "OUTPUT must come before the first statement" : "INPUT and OUTPUT must come before the first statement");
+  if (!p.noProcedures) {
+    if (p.atKeyword("FUN") || (p.withLoop && p.atKeyword("DEF")))
+      p.error("procedures can only be defined at the top level, not inside a block or procedure");
+    if (p.atKeyword("DEF")) p.error("DEF is not part of WHILE programs; use the language WHILE + LOOP");
+    if (p.atKeyword("RETURN")) p.error("RETURN is only allowed as the last statement of a procedure");
+  }
 
   // reset, increment, decrement, call:  x = 0  |  x = x + 1  |  x = x - 1  |  x = f(a, …)
   const x = whileVar(p);

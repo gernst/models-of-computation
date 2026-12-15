@@ -95,9 +95,10 @@ async function fetchText(url, options) {
   return { text: await r.text(), modified: Number.isNaN(modified) ? null : modified };
 }
 
-/** Store a program; returns the id. */
-async function savePermalink(langName, code) {
+/** Store a program, with the author's name (optional; WOMBAT: for the leaderboard); returns the id. */
+async function savePermalink(langName, code, name = "") {
   const body = new URLSearchParams({ prog1: encodePermalinkProgram(langName, code) });
+  if (name.trim()) body.set("name1", name.trim());
   return permalinkIdFrom((await fetchText(PERMALINK_SERVER + "save-perma.php", { method: "POST", body })).text);
 }
 

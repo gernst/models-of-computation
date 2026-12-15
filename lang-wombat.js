@@ -1,12 +1,14 @@
 "use strict";
-// WOMBAT: the language of the Wombat challenge (a busy beaver for WHILE + LOOP programs):
+// WOMBAT: the language of the Working Wombat Challenge (a busy beaver for WHILE + LOOP programs):
 // a program without inputs that terminates with the largest possible value of its OUTPUT variable,
 // for a given size (number of statements).
 // It is WHILE + LOOP (lang-while.js) without procedures and without inputs, over the natural
 // numbers (x - 1 stops at 0); all variables start at 0. Its interpreter computes many loops at once
 // (acceleration, below), with the same result and the same number of steps as step by step.
 
-const WOMBAT_OPTIONS = { noProcedures: "WOMBAT", noInputs: "WOMBAT", allZero: true };
+// The symbols of WOMBAT programs (no operators of contracts or other languages).
+const WOMBAT_SYMBOLS = [":=", "!=", "<>", "+", "-", "(", ")", "{", "}", ";", "="];
+const WOMBAT_OPTIONS = { noProcedures: true, noInputs: true, allZero: true, symbols: WOMBAT_SYMBOLS };
 const WOMBAT_TIME_LIMIT = 5000; // ms: no step limit, but every run stops after 5 s
 
 /** The size of a program: the number of statements, with loop bodies (a loop counts 1, plus its body). */
@@ -637,9 +639,67 @@ function runWombat(program, inputs, ctx) {
   return result;
 }
 
+// ---------------------------------------------------------------- leaderboard (wombat.php, leaderboard.js)
+
+/** The division of a program: "LOOP" if it contains a LOOP statement, else "WHILE". */
+function wombatDivision(program) {
+  const hasLoop = stmts => stmts.some(s => s.type === "loop" || (s.body && hasLoop(s.body)));
+  return hasLoop(program.body) ? "LOOP" : "WHILE";
+}
+
+/** The tables of the leaderboard; a program is in every table whose test it passes. */
+const WOMBAT_TABLES = [
+  { id: "while10", division: "WHILE", title: "up to 10 statements", test: size => size <= 10 },
+  { id: "while20", division: "WHILE", title: "up to 20 statements", test: size => size <= 20 },
+  { id: "loop6", division: "LOOP", title: "up to 6 statements", test: size => size <= 6 },
+  { id: "loopMore", division: "LOOP", title: "more than 6 statements", note: "for information", test: size => size > 6 },
+];
+
+/**
+ * The score of a shared WOMBAT program (its text, without the LANGUAGE line):
+ * { size, division, value (exact BigInt or estimate), approximate } or { size, division, beyond: true }
+ * (too large even for an estimate), or { error } (no result: does not parse, does not terminate, …).
+ */
+function wombatScore(code, timeLimit = 1000) {
+  let program;
+  try { program = parseWhile(splitDirectives(code, false).code, true, WOMBAT_OPTIONS); }
+  catch (e) { return { error: e.message }; }
+  const size = wombatSize(program.body), division = wombatDivision(program);
+  const ctx = { steps: 0, trace: null, timeLimit };
+  try {
+    return { size, division, value: runWombat(program, [], ctx), approximate: false };
+  } catch (e) {
+    if (ctx.estimate instanceof Map) {
+      const est = ctx.estimate.get(program.output);
+      return { size, division, value: est.value, approximate: est.approximate };
+    }
+    if (ctx.estimate?.failed === NO_ESTIMATE.beyond) return { size, division, beyond: true };
+    return { error: e.message };
+  }
+}
+
+/** Larger scores first: too large to estimate, then by value (estimates where needed). */
+function compareScores(a, b) {
+  if (a.beyond || b.beyond) return (b.beyond ? 1 : 0) - (a.beyond ? 1 : 0);
+  if (!a.approximate && !b.approximate && isBig(a.value) && isBig(b.value))
+    return a.value < b.value ? 1 : a.value > b.value ? -1 : 0;
+  return -Math.sign(lnCmp(lnOf(a.value), lnOf(b.value)));
+}
+
+/** A score as text: 16, 8.277288E14800 (14801 digits), ≈ 10^10^…, too large even for an estimate. */
+function scoreText(score) {
+  if (score.beyond) return NO_ESTIMATE.beyond;
+  const text = isBig(score.value) ? formatNumber(score.value) : lnFormat(score.value);
+  return score.approximate ? "≈ " + text : text;
+}
+
+/** For finding programs that were shared more than once: the code without comments and spaces. */
+const wombatNormalized = code =>
+  code.split("\n").filter(line => !PROGRAM_LINE.test(line)).join("\n").replace(/\/\/[^\n]*/g, "").replace(/\s+/g, "");
+
 // ---------------------------------------------------------------- language
 
-const WOMBAT_HELP = `WOMBAT programs: the Wombat challenge.
+const WOMBAT_HELP = `WOMBAT programs: the Working Wombat Challenge.
 Write a program without inputs that terminates with a result (OUTPUT) as large as possible.
 Its size is the number of statements; each size has its own records.
 
@@ -648,7 +708,7 @@ Header (optional):
   OUTPUT c              the result                  (default: x0)
 
 Values are natural numbers 0, 1, 2, … All variables start at 0.
-There are no inputs (no INPUT line).
+There are no inputs.
 
 Statements (keywords in any case; one per line, or separated by optional semicolons):
   x = 0                 reset x to 0
@@ -678,11 +738,13 @@ LANGUAGES.push({
   // limit, the size is shown, a name for sharing
   noInputs: true,
   noTrace: true,
+  noContracts: true, // REQUIRES and ENSURES are not part of the language (see splitDirectives in common.js)
   noSteps: true, // not shown: with acceleration, the steps say little about the effort
   timeLimit: WOMBAT_TIME_LIMIT,
   noVerification: true,
   size: program => wombatSize(program.body),
   shareName: true,
+  link: { href: "#leaderboard", text: "Leaderboard →", title: "The best Wombat programs so far" },
   examples: [
     {
       inputs: "", code:
