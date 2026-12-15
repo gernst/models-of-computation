@@ -32,7 +32,9 @@ function wombatSize(stmts) {
 // again each time. A WHILE whose x can never become 0 again is reported at once.
 
 const STEPS = "#steps";           // the step counter, as a variable of the summaries
-const WOMBAT_MAX_BITS = 1 << 20;  // larger numbers stop the program (about 315 000 decimal digits)
+// Larger numbers stop the program (about 315 000 decimal digits). Firefox allows at most 2^20 bits
+// per BigInt, so this stays below that, and products are checked before they are computed (aMul).
+const WOMBAT_MAX_BITS = (1 << 20) - 256;
 
 /** A loop cannot be summarized (only used inside the summarizer). */
 class NoSummary extends Error {}
@@ -48,10 +50,10 @@ const aIsVar = (e, v) => e.c === 0n && e.t.size === 1 && e.t.get(v) === 1n;
 function aAdd(e, f, k = 1n) {
   const t = new Map(e.t);
   for (const [v, a] of f.t) {
-    const b = (t.get(v) ?? 0n) + k * a;
+    const b = (t.get(v) ?? 0n) + aMul(k, a);
     if (b === 0n) t.delete(v); else t.set(v, b);
   }
-  return { c: e.c + k * f.c, t };
+  return { c: e.c + aMul(k, f.c), t };
 }
 
 /** e with every variable u replaced by the expression s(u). */
@@ -63,17 +65,30 @@ function aSubst(e, s) {
 
 function aEval(e, env) {
   let r = e.c;
-  for (const [u, a] of e.t) r += a * (env.get(u) ?? 0n);
+  for (const [u, a] of e.t) r += aMul(a, env.get(u) ?? 0n);
   return r;
 }
 
-const bits = n => (n < 0n ? -n : n).toString(16).length * 4;
+/** An upper bound of the number of bits (exact for numbers below 2^53, else up to 3 more). */
+const bits = n => {
+  if (n < 0n) n = -n;
+  return n < 9007199254740992n ? Math.ceil(Math.log2(Number(n) + 1)) : n.toString(16).length * 4;
+};
+
+const tooLarge = () =>
+  new LangError(`the numbers become too large (more than ${Math.floor(WOMBAT_MAX_BITS * Math.log10(2))} digits)`);
 
 /** Stop when numbers get too large (they could take very long, or use up the memory). */
 function checkSize(n) {
-  if (bits(n) > WOMBAT_MAX_BITS)
-    throw new LangError(`the numbers become too large (more than ${Math.floor(WOMBAT_MAX_BITS * Math.log10(2))} digits)`);
+  if (bits(n) > WOMBAT_MAX_BITS) throw tooLarge();
   return n;
+}
+
+/** a·b, but stop before the product could get too large (it has at most bits(a) + bits(b) bits). */
+function aMul(a, b) {
+  if (a === 0n || b === 0n) return 0n;
+  if (bits(a) + bits(b) > WOMBAT_MAX_BITS) throw tooLarge();
+  return a * b;
 }
 
 let wombatCtx = null; // the run in progress, for the time limit during long computations
@@ -258,6 +273,9 @@ function runWombat(program, inputs, ctx) {
   try {
     execWombat(program.body, env, ctx);
     return env.get(program.output);
+  } catch (e) {
+    if (e instanceof RangeError && /BigInt/i.test(e.message)) throw tooLarge(); // should not happen (aMul)
+    throw e;
   } finally {
     wombatCtx = null;
     ctx.steps = BigInt(ctx.steps) + env.get(STEPS);
